@@ -7279,6 +7279,10 @@ export const zhCN = {
   "host.pair.qrPhotoUnsupported": "当前浏览器暂不支持直接解析二维码图片，请改用摄像头扫码或粘贴邀请文本。",
   "host.pair.qrPhotoNotFound": "未在该图片中识别到二维码。",
   "host.pair.cameraUnsupported": "当前浏览器暂不支持摄像头扫码，请直接粘贴邀请、选择二维码图片或导入文件。",
+  "host.pair.cameraStarting": "正在打开相机…",
+  "host.pair.cameraDenied": "请在网站设置中允许使用相机，然后重试。",
+  "host.pair.cameraFailed": "相机未能启动或已中断。请检查设备后重试。",
+  "host.pair.cameraResume": "继续预览",
   "host.pair.cameraScanTitle": "扫描 Host 二维码",
   "host.pair.cameraScanHint": "将摄像头对准电脑端展示的邀请二维码。",
   "host.pair.browserLinkNotice":

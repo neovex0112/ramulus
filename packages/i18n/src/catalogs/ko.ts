@@ -7340,6 +7340,10 @@ export const ko: Record<keyof typeof zhCN, string> = {
   "host.pair.qrPhotoNotFound": "해당 이미지에서 QR 코드를 찾지 못했습니다.",
   "host.pair.cameraUnsupported":
     "이 브라우저에서는 카메라 QR 스캔을 사용할 수 없습니다. 초대를 붙여넣거나 QR 이미지를 선택하거나 파일을 가져오세요.",
+  "host.pair.cameraStarting": "카메라 여는 중…",
+  "host.pair.cameraDenied": "사이트 설정에서 카메라 사용을 허용한 후 다시 시도하세요.",
+  "host.pair.cameraFailed": "카메라를 시작할 수 없거나 연결이 끊어졌습니다. 기기를 확인한 후 다시 시도하세요.",
+  "host.pair.cameraResume": "미리보기 재개",
   "host.pair.cameraScanTitle": "Host QR 코드 스캔",
   "host.pair.cameraScanHint": "컴퓨터 화면에 표시된 초대 QR 코드에 카메라를 비추세요.",
   "host.pair.browserLinkNotice":

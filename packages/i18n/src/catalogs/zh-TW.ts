@@ -7101,6 +7101,10 @@ export const zhTW: Record<keyof typeof zhCN, string> = {
   "host.pair.qrPhotoUnsupported": "此瀏覽器無法直接解碼 QR 碼圖片，請改為貼上邀請文字或使用相機掃描。",
   "host.pair.qrPhotoNotFound": "未在該圖片中找到 QR 碼。",
   "host.pair.cameraUnsupported": "此瀏覽器不支援相機掃描 QR 碼，請改為貼上邀請、選擇 QR 碼圖片或匯入檔案。",
+  "host.pair.cameraStarting": "正在開啟相機…",
+  "host.pair.cameraDenied": "請在網站設定中允許使用相機，然後再試一次。",
+  "host.pair.cameraFailed": "相機無法啟動或已中斷。請檢查裝置後再試一次。",
+  "host.pair.cameraResume": "繼續預覽",
   "host.pair.cameraScanTitle": "掃描 Host QR 碼",
   "host.pair.cameraScanHint": "將相機對準電腦上顯示的邀請 QR 碼。",
   "host.pair.browserLinkNotice":

@@ -7445,6 +7445,10 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "host.pair.qrPhotoNotFound": "その画像から QR コードが見つかりませんでした。",
   "host.pair.cameraUnsupported":
     "このブラウザーではカメラによる QR スキャンを利用できません。招待を貼り付けるか、QR 画像またはファイルを選択してください。",
+  "host.pair.cameraStarting": "カメラを起動中…",
+  "host.pair.cameraDenied": "サイトの設定でカメラの使用を許可してから、もう一度お試しください。",
+  "host.pair.cameraFailed": "カメラを起動できないか、接続が切れました。機器を確認して再試行してください。",
+  "host.pair.cameraResume": "プレビューを再開",
   "host.pair.cameraScanTitle": "Host の QR コードをスキャン",
   "host.pair.cameraScanHint": "パソコンに表示された招待用 QR コードにカメラを向けてください。",
   "host.pair.browserLinkNotice":

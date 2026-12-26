@@ -7362,6 +7362,10 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "host.pair.qrPhotoNotFound": "На этом изображении не найден QR-код.",
   "host.pair.cameraUnsupported":
     "Сканирование QR-кода камерой недоступно в этом браузере. Вставьте приглашение, выберите фото с QR или импортируйте файл.",
+  "host.pair.cameraStarting": "Открываем камеру…",
+  "host.pair.cameraDenied": "Разрешите доступ к камере в настройках сайта и повторите попытку.",
+  "host.pair.cameraFailed": "Камера не запустилась или была отключена. Проверьте устройство и повторите попытку.",
+  "host.pair.cameraResume": "Продолжить просмотр",
   "host.pair.cameraScanTitle": "Сканировать QR-код Host",
   "host.pair.cameraScanHint": "Наведите камеру на QR-код приглашения на компьютере.",
   "host.pair.browserLinkNotice":

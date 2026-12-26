@@ -7618,6 +7618,11 @@ export const de: Record<keyof typeof zhCN, string> = {
   "host.pair.qrPhotoNotFound": "In diesem Bild wurde kein QR-Code gefunden.",
   "host.pair.cameraUnsupported":
     "QR-Scannen per Kamera ist in diesem Browser nicht verfügbar. Füge eine Einladung ein, wähle ein QR-Foto oder importiere eine Datei.",
+  "host.pair.cameraStarting": "Kamera wird geöffnet…",
+  "host.pair.cameraDenied": "Erlaube den Kamerazugriff in den Website-Einstellungen und versuche es erneut.",
+  "host.pair.cameraFailed":
+    "Die Kamera konnte nicht starten oder wurde unterbrochen. Prüfe das Gerät und versuche es erneut.",
+  "host.pair.cameraResume": "Vorschau fortsetzen",
   "host.pair.cameraScanTitle": "Host-QR-Code scannen",
   "host.pair.cameraScanHint": "Richte die Kamera auf den Einladungs-QR-Code auf deinem Computer.",
   "host.pair.browserLinkNotice":

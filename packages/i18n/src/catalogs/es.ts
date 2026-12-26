@@ -7590,6 +7590,10 @@ export const es: Record<keyof typeof zhCN, string> = {
   "host.pair.qrPhotoNotFound": "No se encontró ningún código QR en esa imagen.",
   "host.pair.cameraUnsupported":
     "El escaneo QR con cámara no está disponible en este navegador. Pega una invitación, elige una foto QR o importa un archivo.",
+  "host.pair.cameraStarting": "Abriendo la cámara…",
+  "host.pair.cameraDenied": "Permite el acceso a la cámara en los ajustes del sitio y vuelve a intentarlo.",
+  "host.pair.cameraFailed": "La cámara no se inició o se interrumpió. Comprueba el dispositivo e inténtalo de nuevo.",
+  "host.pair.cameraResume": "Reanudar vista previa",
   "host.pair.cameraScanTitle": "Escanear código QR del Host",
   "host.pair.cameraScanHint": "Apunta la cámara al código QR de invitación en tu equipo.",
   "host.pair.browserLinkNotice":
