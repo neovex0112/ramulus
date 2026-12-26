@@ -86,6 +86,7 @@ import {
 } from "../../ui/Wizard.tsx";
 import { writeClipboardText } from "../../workbench/actions.tsx";
 import { formatRouteLabel, formatRttMs } from "../../workbench/HostChip.tsx";
+import { mediaPickerError } from "../../workbench/rich/use-media-picker.ts";
 import { Row, SetSection } from "../controls.tsx";
 import { GitHubMark, GoogleMark, openCloudSignInDialog, startCloudOAuthProvider } from "./CloudSignInDialog.tsx";
 import { HostMaintenanceCard } from "./HostMaintenanceCard.tsx";
@@ -313,13 +314,6 @@ export interface PairHostFlowProps {
   confirmationNotice?: string | undefined;
 }
 
-function isAbortError(err: unknown): boolean {
-  return (
-    (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError") ||
-    (err instanceof Error && err.name === "AbortError")
-  );
-}
-
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 
 export type HostNetworkGuideTab = "tailscale" | "lan" | "relay";
@@ -523,7 +517,6 @@ export function PairHostFlow({
     onPairingChange(true);
     return () => onPairingChange(false);
   }, [operation, onPairingChange]);
-  const [scanning, setScanning] = useState(false);
   const [clipboardSuggestion, setClipboardSuggestion] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(() => Boolean(initialInvite?.trim()));
   const [howTab, setHowTab] = useState<"desktop" | "cli">("desktop");
@@ -572,8 +565,6 @@ export function PairHostFlow({
     const offset = Math.min(rect.bottom - bottom, rect.top - bounds.top);
     if (offset > 0) scroller.scrollTop += offset;
   }, [error, env.runtime]);
-
-  const camera = useHostQrCamera(Boolean(remote) && isTouchFirst && visualStepKey === "invite" && !busy);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -674,6 +665,16 @@ export function PairHostFlow({
     [inspectRawInvitation],
   );
 
+  const camera = useHostQrCamera({
+    enabled: Boolean(remote) && isTouchFirst && visualStepKey === "invite" && !busy,
+    nativeScan: nativeScanQr,
+    onUnavailable: () => photoInputRef.current?.click(),
+    onScan(value) {
+      triggerHaptic(api.platform, api.ui, "selection");
+      void handleImportedText(value, true);
+    },
+  });
+
   // Auto-inspect initialInvite once (e.g. opened via ramulus://invite#... deep link).
   useEffect(() => {
     const trimmed = initialInvite?.trim();
@@ -758,43 +759,9 @@ export function PairHostFlow({
 
   if (!remote) return null;
 
-  const handleScanQr = async () => {
-    if (busy || scanning) return;
-    if (nativeScanQr) {
-      setScanning(true);
-      setError("");
-      let fellBack = false;
-      try {
-        const scanned = await nativeScanQr();
-        if (!mountedRef.current) return;
-        if (scanned?.trim()) {
-          triggerHaptic(api.platform, api.ui, "selection");
-          await handleImportedText(scanned, true);
-          return;
-        }
-        fellBack = true;
-      } catch (err) {
-        if (!mountedRef.current) return;
-        if (isAbortError(err)) {
-          return;
-        }
-        if (hasWebCameraScan) {
-          fellBack = true;
-        } else {
-          setError(formatUserError(err, t));
-          return;
-        }
-      } finally {
-        if (mountedRef.current) setScanning(false);
-      }
-      if (!fellBack) return;
-    }
-    if (hasWebCameraScan) {
-      setError("");
-      await camera.start();
-    } else {
-      photoInputRef.current?.click();
-    }
+  const handleScanQr = () => {
+    setError("");
+    void camera.start();
   };
 
   const handlePasteClipboard = async () => {
@@ -858,14 +825,11 @@ export function PairHostFlow({
         const files = await api.platform.device.pickMedia("photos");
         const first = files[0];
         if (!mountedRef.current) return;
-        if (first) {
-          await decodeSelectedQrPhoto(first);
-          return;
-        }
+        if (first) await decodeSelectedQrPhoto(first);
       } catch (err) {
-        if (mountedRef.current) setError(formatUserError(err, t));
-        return;
+        if (mountedRef.current) setError(t(mediaPickerError("photos", err)));
       }
+      return;
     }
     photoInputRef.current?.click();
   };
@@ -1642,23 +1606,17 @@ export function PairHostFlow({
           {isTouchFirst ? (
             <>
               {camera.state ? (
-                <HostQrCameraViewfinder
-                  camera={camera}
-                  onScan={(value) => {
-                    triggerHaptic(api.platform, api.ui, "selection");
-                    void handleImportedText(value, true);
-                  }}
-                />
+                <HostQrCameraViewfinder camera={camera} />
               ) : canScanQr ? (
                 <button
                   type="button"
                   className="host-scan-hero"
                   aria-label={t("qr.scan")}
-                  disabled={busy || scanning}
-                  onClick={() => void handleScanQr()}
+                  disabled={busy || camera.scanning}
+                  onClick={handleScanQr}
                 >
                   <span className="host-scan-hero-ic" aria-hidden="true">
-                    {scanning ? <span className="spin" /> : <Icon name="camera" cls="md" />}
+                    {camera.scanning ? <span className="spin" /> : <Icon name="camera" cls="md" />}
                   </span>
                   <span className="host-scan-hero-copy">
                     <b>{t("qr.scan")}</b>

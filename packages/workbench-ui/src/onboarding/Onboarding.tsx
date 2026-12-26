@@ -514,40 +514,14 @@ export function Onboarding() {
     [api.host, api.platform, api.ui, pairBusy, t],
   );
 
-  const camera = useHostQrCamera(
-    step.id === "connect" && !closing && !hasRemoteHosts && (!isHostConnected || connectShowForm) && !pairBusy,
-  );
-  const handleScanQr = useCallback(async () => {
-    if (pairBusy) return;
-    setPairError(null);
-    setPairSuccess(null);
-    const scanQrCode = api.platform.device?.scanQrCode;
-    if (scanQrCode) {
-      try {
-        const scanned = await scanQrCode();
-        if (!mountedRef.current) return;
-        if (scanned?.trim()) {
-          setInviteInput(scanned);
-          await redeemBrowserPairing(scanned);
-          return;
-        }
-      } catch (err) {
-        if (!mountedRef.current) return;
-        if (
-          (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError") ||
-          (err instanceof Error && err.name === "AbortError")
-        ) {
-          return;
-        }
-        if (!canUseBrowserCameraQrScanner()) {
-          setPairError(formatUserError(err, t));
-          triggerHaptic(api.platform, api.ui, "error");
-          return;
-        }
-      }
-    }
-    if (canUseBrowserCameraQrScanner()) await camera.start();
-  }, [api.platform, api.ui, camera, pairBusy, redeemBrowserPairing, t]);
+  const camera = useHostQrCamera({
+    enabled: step.id === "connect" && !closing && !hasRemoteHosts && (!isHostConnected || connectShowForm) && !pairBusy,
+    nativeScan: api.platform.device?.scanQrCode,
+    onScan(value) {
+      setInviteInput(value);
+      void redeemBrowserPairing(value);
+    },
+  });
 
   useEffect(() => {
     if (!isTouchProfile) return;
@@ -1010,10 +984,6 @@ export function Onboarding() {
                   hasRemoteHosts={hasRemoteHosts}
                   canScanQr={typeof api.platform.device?.scanQrCode === "function" || canUseBrowserCameraQrScanner()}
                   camera={camera}
-                  onScanned={(value) => {
-                    setInviteInput(value);
-                    void redeemBrowserPairing(value);
-                  }}
                   showPairForm={connectShowForm}
                   inviteInput={inviteInput}
                   pairBusy={pairBusy}
@@ -1031,7 +1001,11 @@ export function Onboarding() {
                     if (pairSuccess) setPairSuccess(null);
                   }}
                   onSubmitInvite={() => void redeemBrowserPairing(inviteInput)}
-                  onScanQr={() => void handleScanQr()}
+                  onScanQr={() => {
+                    setPairError(null);
+                    setPairSuccess(null);
+                    void camera.start();
+                  }}
                   onRemotePaired={() => {
                     setInviteInput("");
                     setPairSuccess(t("host.registered"));
@@ -1472,7 +1446,6 @@ function ConnectStep({
   hasRemoteHosts,
   canScanQr,
   camera,
-  onScanned,
   showPairForm,
   inviteInput,
   pairBusy,
@@ -1494,7 +1467,6 @@ function ConnectStep({
   hasRemoteHosts: boolean;
   canScanQr: boolean;
   camera: ReturnType<typeof useHostQrCamera>;
-  onScanned: (value: string) => void;
   showPairForm: boolean;
   inviteInput: string;
   pairBusy: boolean;
@@ -1575,16 +1547,16 @@ function ConnectStep({
             ) : (
               <>
                 {camera.state ? (
-                  <HostQrCameraViewfinder camera={camera} onScan={onScanned} />
+                  <HostQrCameraViewfinder camera={camera} />
                 ) : canScanQr ? (
                   <button
                     type="button"
                     className="host-scan-hero ob-connect-scan"
-                    disabled={pairBusy}
+                    disabled={pairBusy || camera.scanning}
                     onClick={onScanQr}
                   >
                     <span className="host-scan-hero-ic" aria-hidden="true">
-                      {pairBusy ? <span className="spin" /> : <Icon name="camera" cls="md" />}
+                      {pairBusy || camera.scanning ? <span className="spin" /> : <Icon name="camera" cls="md" />}
                     </span>
                     <span className="host-scan-hero-copy">
                       <b>{t("ob.connect.scanQr")}</b>

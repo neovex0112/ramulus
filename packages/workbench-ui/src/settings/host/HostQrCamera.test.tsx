@@ -14,14 +14,14 @@ afterEach(() => {
 
 const i18n = createI18n("en");
 
-function Scanner({ enabled, onScan }: { enabled: boolean; onScan: (value: string) => void }) {
-  const camera = useHostQrCamera(enabled);
+function Scanner(options: Parameters<typeof useHostQrCamera>[0]) {
+  const camera = useHostQrCamera(options);
   return (
     <I18nProvider i18n={i18n}>
       {camera.state ? (
-        <HostQrCameraViewfinder camera={camera} onScan={onScan} />
+        <HostQrCameraViewfinder camera={camera} />
       ) : (
-        <button type="button" onClick={() => void camera.start()}>
+        <button type="button" disabled={camera.scanning} onClick={() => void camera.start()}>
           Scan
         </button>
       )}
@@ -43,7 +43,7 @@ function source() {
   return { track, stream };
 }
 
-function setup() {
+function setup(nativeScan?: () => Promise<string | null>) {
   vi.useFakeTimers();
   const { track, stream } = source();
   const getUserMedia = vi.fn().mockResolvedValue(stream);
@@ -54,7 +54,7 @@ function setup() {
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   const decode = vi.spyOn(qr, "decodeQrFromVideoFrame").mockResolvedValue(null);
   const onScan = vi.fn();
-  const view = render(<Scanner enabled onScan={onScan} />);
+  const view = render(<Scanner enabled onScan={onScan} nativeScan={nativeScan} />);
   return { track, stream, getUserMedia, play, decode, onScan, ...view };
 }
 
@@ -230,4 +230,40 @@ it("never overlaps slow decodes or delivers a QR result after the page closes", 
   await act(async () => result.resolve("stale"));
   expect(onScan).not.toHaveBeenCalled();
   expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it("keeps a denied native scan on the native retry path without a second browser prompt", async () => {
+  const nativeScan = vi
+    .fn()
+    .mockRejectedValueOnce(new DOMException("", "NotAllowedError"))
+    .mockResolvedValueOnce("invite");
+  const { getUserMedia, onScan } = setup(nativeScan);
+  tap("Scan");
+  await tick(0);
+  expect(screen.getByRole("alert").textContent).toContain("app settings");
+  tap("Retry");
+  await tick(0);
+  expect(onScan).toHaveBeenCalledExactlyOnceWith("invite");
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+it("ignores a pending native scan after leaving the pairing step", async () => {
+  const result = deferred<string>();
+  const nativeScan = vi.fn(() => result.promise);
+  const { rerender, onScan, getUserMedia } = setup(nativeScan);
+  tap("Scan");
+  tap("Scan");
+  expect(nativeScan).toHaveBeenCalledOnce();
+  rerender(<Scanner enabled={false} onScan={onScan} nativeScan={nativeScan} />);
+  await act(async () => result.resolve("invite"));
+  expect(onScan).not.toHaveBeenCalled();
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+it("uses the browser camera when the native scanner is unavailable", async () => {
+  const { getUserMedia, stream } = setup(async () => null);
+  tap("Scan");
+  await tick(0);
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  expect(video().srcObject).toBe(stream);
 });

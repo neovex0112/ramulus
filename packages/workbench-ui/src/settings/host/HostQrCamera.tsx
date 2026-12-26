@@ -1,14 +1,25 @@
 import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
-import { decodeQrFromVideoFrame } from "../../ui/qr-decode.ts";
+import type { WorkbenchDeviceAdapter } from "../../platform.ts";
+import { canUseBrowserCameraQrScanner, decodeQrFromVideoFrame } from "../../ui/qr-decode.ts";
 
-type CameraError = "denied" | "failed";
-type CameraState = "opening" | MediaStream | CameraError | null;
+type CameraError = "denied" | "nativeDenied" | "failed";
+type CameraState = "native" | "opening" | MediaStream | CameraError | null;
 
 // Request permission directly in the tap handler. The prompt can outlive the
 // step, be cancelled in the UI or resolve after another scan has started.
-export function useHostQrCamera(enabled: boolean) {
+export function useHostQrCamera({
+  enabled,
+  onScan,
+  nativeScan,
+  onUnavailable,
+}: {
+  enabled: boolean;
+  onScan: (value: string) => void;
+  nativeScan?: WorkbenchDeviceAdapter["scanQrCode"];
+  onUnavailable?: () => void;
+}) {
   const [state, setState] = useState<CameraState>(null);
   const request = useRef<AbortController | null>(null);
   const available = useRef(false);
@@ -36,10 +47,34 @@ export function useHostQrCamera(enabled: boolean) {
   }, [enabled, stop]);
 
   const start = useCallback(async () => {
-    // A native scanner fallback can arrive after the user left the form.
     if (!available.current || request.current) return;
     const controller = new AbortController();
     request.current = controller;
+    if (nativeScan) {
+      setState("native");
+      let value: string | null = null;
+      try {
+        value = await nativeScan();
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof DOMException || error instanceof Error) {
+          if (error.name === "AbortError") return stop();
+          if (error.name === "NotAllowedError") return stop("nativeDenied");
+        }
+        // A missing native implementation can still use the browser scanner.
+      }
+      if (controller.signal.aborted) return;
+      if (value?.trim()) {
+        stop();
+        onScan(value);
+        return;
+      }
+    }
+    if (!canUseBrowserCameraQrScanner()) {
+      stop(onUnavailable ? null : "failed");
+      onUnavailable?.();
+      return;
+    }
     setState("opening");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -56,20 +91,14 @@ export function useHostQrCamera(enabled: boolean) {
       if (controller.signal.aborted) return;
       stop(err instanceof DOMException && err.name === "NotAllowedError" ? "denied" : "failed");
     }
-  }, [stop]);
+  }, [nativeScan, onScan, onUnavailable, stop]);
 
-  return { state, start, stop };
+  return { state: state === "native" ? null : state, scanning: state === "native", start, stop, onScan };
 }
 
 type HostQrCamera = ReturnType<typeof useHostQrCamera>;
 
-export function HostQrCameraViewfinder({
-  camera: { state, start, stop },
-  onScan,
-}: {
-  camera: HostQrCamera;
-  onScan: (value: string) => void;
-}) {
+export function HostQrCameraViewfinder({ camera: { state, start, stop, onScan } }: { camera: HostQrCamera }) {
   const t = useT();
   const boxRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -189,7 +218,7 @@ export function HostQrCameraViewfinder({
     };
   }, [stream, stop]);
 
-  const error = state === "denied" || state === "failed";
+  const error = state === "denied" || state === "nativeDenied" || state === "failed";
   return (
     <section ref={boxRef} className="host-cam-box" aria-label={t("host.pair.cameraScanTitle")}>
       <div className="host-cam-head">
@@ -205,7 +234,13 @@ export function HostQrCameraViewfinder({
       {error ? (
         <div className="host-cam-foot">
           <span role="alert" className="help">
-            {t(state === "denied" ? "host.pair.cameraDenied" : "host.pair.cameraFailed")}
+            {t(
+              state === "nativeDenied"
+                ? "media.cameraDenied"
+                : state === "denied"
+                  ? "host.pair.cameraDenied"
+                  : "host.pair.cameraFailed",
+            )}
           </span>
           <button type="button" className="btn sm" onClick={() => void start()}>
             {t("common.retry")}
