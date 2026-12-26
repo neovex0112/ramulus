@@ -189,7 +189,8 @@ describe("SystemDoctorPage & Settings › System", () => {
       expect(within(dlg).getAllByText("仅限 macOS")).toHaveLength(2);
       fireEvent.click(pending);
       expect(getNativeCliTools).toHaveBeenCalledTimes(1);
-      fireEvent.click(within(dlg).getByRole("button", { name: "官方下载" }));
+      const github = within(dlg).getByRole("group", { name: "GitHub CLI" });
+      fireEvent.click(within(github).getByRole("button", { name: "官方下载" }));
       expect(openExternal).toHaveBeenCalledWith("https://cli.github.com/");
       const copy = within(dlg).getByRole("button", { name: "复制命令 · gh auth status" });
       const clipboard = vi.spyOn(platformIO, "copyClientText").mockResolvedValueOnce(false);

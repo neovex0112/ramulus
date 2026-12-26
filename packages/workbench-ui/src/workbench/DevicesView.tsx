@@ -347,6 +347,7 @@ function DeviceWorkspace({
           <span>{t(`mobileTools.${d.state}`)}</span> · {devicePlatform(d)}
         </small>
       </span>
+      <Icon name="chev" cls="sm" />
     </button>
   );
   if (!current)
@@ -394,7 +395,7 @@ function DeviceWorkspace({
             </button>
           ))}
           {warning}
-          {available.map(row)}
+          {available.length > 0 && <div className="device-choices">{available.map(row)}</div>}
           {!!broken.length && (
             <Disclosure variant="section" summary={t("mobileTools.broken")} trailing={broken.length}>
               {broken.map(row)}

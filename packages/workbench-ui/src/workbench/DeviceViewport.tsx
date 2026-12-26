@@ -59,6 +59,7 @@ function position(x: number, y: number, rect: DOMRect) {
   return { x: x - rect.left - rect.width / 2, y: y - rect.top - rect.height / 2 };
 }
 
+const zoomStep = 1.25;
 const empty = { width: 0, height: 0 };
 const center = { x: 0, y: 0 };
 const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -416,7 +417,7 @@ export function DeviceViewport({
     <div
       className="device-studio"
       data-portrait={frame.height > frame.width}
-      style={{ "--fit-width": `${frame.width * fit}px` } as CSSProperties}
+      style={{ "--fit-width": `${frame.width * fit}px`, "--zoom-step": zoomStep } as CSSProperties}
     >
       <div className="device-canvas" ref={canvas} aria-busy={busy} data-zoomed={zoomed}>
         {url ? (
@@ -540,7 +541,7 @@ export function DeviceViewport({
               className="ibtn"
               disabled={!zoomed}
               aria-label={t("preview.zoomOut")}
-              onClick={() => zoom(view.scale / 1.25)}
+              onClick={() => zoom(view.scale / zoomStep)}
             >
               <Icon name="minus" />
             </button>
@@ -564,7 +565,7 @@ export function DeviceViewport({
               className="ibtn"
               disabled={view.scale >= maxScale}
               aria-label={t("preview.zoomIn")}
-              onClick={() => zoom(view.scale * 1.25)}
+              onClick={() => zoom(view.scale * zoomStep)}
             >
               <Icon name="plus" />
             </button>

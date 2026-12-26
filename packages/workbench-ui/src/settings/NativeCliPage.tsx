@@ -108,6 +108,7 @@ export function NativeCliPage({
         .map(([group, ids]) => [group, ids.filter((id) => setupIds.has(id))] as const)
         .filter(([, ids]) => ids.length)
     : groups;
+  const refreshLabel = busy ? t("sys.refreshing") : reason === "error" ? t("common.retry") : t("sys.refresh");
   const found = tools.filter((tool) => tool.status === "found").length;
   const skills = new Set(tools.flatMap((tool) => tool.skills));
   const list = new Intl.ListFormat(locale, { style: "short", type: "conjunction" });
@@ -144,20 +145,20 @@ export function NativeCliPage({
       <div className="sys-toolbar">
         <div className="sys-summary-pills" role="status">
           {tools.length ? (
-            <span className={found ? "set-status ok num" : "set-status num"}>
-              {t("nativeCli.detected", { count: found })}
-            </span>
+            <span className={found ? "set-status ok" : "set-status"}>{t("nativeCli.detected", { count: found })}</span>
           ) : null}
           {attention ? (
             <button
               type="button"
-              className="chip attn num native-cli-filter"
+              className="native-cli-filter"
               aria-pressed={filtering}
               data-tip={t(filtering ? "wb.clearFilter" : "dest.filter")}
               onClick={() => setOnlyPending(!filtering)}
             >
-              <Icon name={filtering ? "check" : "sliders"} cls="xs" />
-              {t("nativeCli.attention", { count: attention })}
+              <span className="chip attn">
+                <Icon name={filtering ? "check" : "sliders"} cls="xs" />
+                {t("nativeCli.attention", { count: attention })}
+              </span>
             </button>
           ) : null}
         </div>
@@ -177,15 +178,17 @@ export function NativeCliPage({
           ) : null}
           <button
             type="button"
-            className="btn sm"
+            className="btn sm ghost native-cli-refresh"
+            aria-label={refreshLabel}
+            data-tip={refreshLabel}
             disabled={busy || !state.canRefresh}
             onClick={() => {
               setOutcome(null);
               void refresh();
             }}
           >
-            {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="reload" cls="xs" />}
-            <span>{busy ? t("sys.refreshing") : reason === "error" ? t("common.retry") : t("sys.refresh")}</span>
+            {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="reload" cls="sm" />}
+            <span>{refreshLabel}</span>
           </button>
         </div>
       </div>
@@ -281,16 +284,18 @@ export function NativeCliPage({
                   ) : null
                 }
               >
-                {plan ? installButton(plan) : null}
                 {status !== "unsupported" ? (
-                  <button
-                    type="button"
-                    className={`btn sm ${status === "missing" && !plan ? "primary" : ""}`}
-                    onClick={() => openExternalUrl(nativeCliLinks[id], platform)}
-                  >
-                    <span>{status === "missing" && !plan ? t("nativeCli.download") : t("nativeCli.guide")}</span>
-                    <Icon name="externalLink" cls="xs" />
-                  </button>
+                  <fieldset className="native-cli-actions" aria-label={t(`nativeCli.${id}`)}>
+                    {plan ? installButton(plan) : null}
+                    <button
+                      type="button"
+                      className={`btn sm ${status === "missing" && !plan ? "primary" : "ghost"}`}
+                      onClick={() => openExternalUrl(nativeCliLinks[id], platform)}
+                    >
+                      <span>{status === "missing" && !plan ? t("nativeCli.download") : t("nativeCli.guide")}</span>
+                      <Icon name="externalLink" cls="xs" />
+                    </button>
+                  </fieldset>
                 ) : null}
               </Row>
             );

@@ -9,6 +9,8 @@
   font-size: var(--text-control);
   --device-hit: 36px;
   --device-gap: var(--space-3);
+  --device-gutter: var(--space-4);
+  --device-rail: calc(var(--device-hit) + 2 * var(--space-1) + 2px);
 }
 :root:is([data-pointer="coarse"], [data-tier="mobile"]) .device-workbench {
   --device-hit: 44px;
@@ -23,14 +25,15 @@
 }
 /* These controls already fill their touch targets. Extra hit padding would
    overlap adjacent actions and make the pill scroll by a few pixels. */
-.device-workbench :is(.device-stage, .devices-nav) .ibtn::after {
+.device-workbench :is(.device-stage, .devices-nav) :is(.ibtn, .btn, .btn.sm, .seg button)::after {
   inset: 0;
 }
 .device-workbench .ibtn .i {
   width: 18px;
   height: 18px;
 }
-.device-workbench .btn {
+.device-workbench .device-stage :is(.device-message, .device-input-note) .btn,
+.devices-nav button.device-issue {
   min-height: var(--device-hit);
 }
 .devices-body {
@@ -39,7 +42,7 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: var(--space-4);
+  padding: var(--device-gutter);
 }
 .devices-nav {
   width: min(100%, 420px);
@@ -70,7 +73,18 @@
   padding: var(--space-1) var(--space-2);
 }
 .devices-nav .device-toolbar {
-  padding-inline: var(--space-3) var(--space-1);
+  padding-inline: var(--space-1) 0;
+}
+@container devices (max-width: 520px) {
+  .devices-body {
+    padding-block-start: var(--space-2);
+  }
+  .devices-nav {
+    margin-block: 0 auto;
+  }
+  .devices-nav .device-toolbar strong {
+    font-size: var(--text-title);
+  }
 }
 .device-toolbar strong {
   flex: 1;
@@ -80,14 +94,33 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.device-choices {
+  padding: var(--space-1);
+  border: 1px solid var(--stage-border);
+  border-radius: var(--radius-card);
+  background: var(--stage-card);
+  box-shadow: var(--elevation-raised);
+}
 .device-row {
+  position: relative;
   width: 100%;
   border-radius: var(--radius-control);
   text-align: start;
   gap: var(--space-3);
-  padding: var(--space-3);
-  margin-block: var(--space-1);
+  padding: var(--space-3) var(--space-2);
   transition: background-color var(--motion-feedback) var(--ease-standard);
+}
+.device-row > .i {
+  flex: none;
+  color: var(--secondary);
+  margin-inline-start: auto;
+}
+.device-choices .device-row + .device-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--space-3) auto calc(var(--space-2) + 32px + var(--space-3));
+  height: 1px;
+  background: var(--hairline);
 }
 .device-icon {
   flex: none;
@@ -143,7 +176,7 @@
 }
 .devices-nav .device-hint {
   font-size: var(--text-meta);
-  margin-top: var(--space-4);
+  margin: var(--space-2) var(--space-1);
 }
 .device-row [data-state="ready"] span {
   color: var(--status-accepted);
@@ -168,11 +201,11 @@
   border-radius: var(--radius-nav);
 }
 .devices-nav .rm-disc {
-  margin-top: var(--space-3);
+  margin-top: var(--space-2);
   color: var(--secondary);
   font-size: var(--text-meta);
 }
-.devices-nav .rm-disc-sum {
+.devices-nav .rm-disc.is-section > .rm-disc-sum {
   min-height: var(--device-hit);
 }
 .device-stage,
@@ -200,6 +233,7 @@
 }
 .device-stage .device-toolbar {
   gap: 0;
+  padding-inline: calc(var(--device-gutter) - var(--space-2)) var(--space-2);
 }
 .device-stage .device-more {
   color: var(--text);
@@ -215,7 +249,7 @@
   min-width: 0;
   min-height: var(--device-hit);
   margin-inline-end: auto;
-  padding-inline: var(--space-3) var(--space-2);
+  padding-inline: var(--space-2);
   border-radius: var(--radius-pill);
   font-weight: 550;
   color: var(--text);
@@ -360,8 +394,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  margin: 0 var(--space-3) var(--space-3);
+  gap: var(--device-gap);
+  margin: var(--space-1) var(--device-gutter) var(--device-gutter);
 }
 .device-log-tools {
   display: flex;
@@ -410,7 +444,7 @@
   container: device-surface / size;
 }
 .device-studio {
-  --rail: calc(var(--device-hit) + 2 * var(--space-1) + 2px);
+  --rail: var(--device-rail);
   --pad: var(--device-gap);
   position: relative;
   height: 100%;
@@ -536,9 +570,16 @@
   display: flex;
   flex-direction: inherit;
   color: var(--text);
-  padding-bottom: var(--space-1);
-  margin-bottom: var(--space-1);
-  border-bottom: 1px solid var(--border);
+  position: relative;
+  padding-block-end: var(--space-1);
+  margin-block-end: var(--space-1);
+}
+.device-navigation::after {
+  content: "";
+  position: absolute;
+  inset: auto var(--space-2) 0;
+  height: 1px;
+  background: var(--border);
 }
 .device-controls .ibtn {
   color: var(--text);
@@ -565,7 +606,12 @@
   color: var(--link);
 }
 .device-pan {
+  padding: calc(var(--space-1) / 2);
   gap: var(--space-1);
+}
+.device-pan .seg {
+  background: transparent;
+  box-shadow: none;
 }
 .device-pan .seg button {
   display: grid;
@@ -605,8 +651,9 @@
 }
 .device-zoom {
   inset-inline-start: auto;
-  /* Anchor to the resting rail. Zooming must not slide the range under a dragging finger. */
-  inset-inline-end: max(var(--pad), (100cqw - var(--fit-width) + var(--rail) - 3 * var(--device-gap)) / 2 - 248px);
+  /* Leave room for one zoom step. Use the fit width so the slider stays still while dragging. */
+  --step-width: calc(var(--fit-width) * var(--zoom-step));
+  inset-inline-end: max(var(--pad), (100cqw - var(--step-width) + var(--rail) - var(--device-gap)) / 2 - 248px);
   inset-block-start: auto;
   bottom: max(var(--pad), 50cqh - 4 * var(--device-hit) - 120px);
   flex-direction: column;
@@ -685,7 +732,7 @@
    side, clear of both the fitted and zoomed controls. */
 @container device-surface (max-height: 600px) {
   .device-zoom {
-    --room: calc((100cqw - var(--fit-width) - var(--rail) - 3 * var(--device-gap)) / 2);
+    --room: calc((100cqw - var(--step-width) - var(--rail) - 3 * var(--device-gap)) / 2);
     --rest-inset: max(0px, var(--room) - var(--pad));
     inset-inline-start: max(var(--pad), var(--room) - 248px);
     inset-inline-end: auto;
@@ -709,28 +756,36 @@
     max-width: 100%;
   }
   .device-navigation {
-    padding: 0 var(--space-1) 0 0;
-    margin: 0 var(--space-1) 0 0;
-    border-bottom: 0;
-    border-inline-end: 1px solid var(--border);
+    padding-block-end: 0;
+    margin-block-end: 0;
+    padding-inline-end: var(--space-1);
+    margin-inline-end: var(--space-1);
+  }
+  .device-navigation::after {
+    inset: var(--space-2) 0 var(--space-2) auto;
+    width: 1px;
+    height: auto;
   }
   .device-zoom {
-    bottom: calc(var(--rail) + 2 * var(--pad));
-    width: min(280px, calc(100% - 2 * var(--pad)));
+    /* Float inside the screen with the same inset as the pan controls. */
+    bottom: calc(var(--rail) + var(--pad) + var(--device-gap) + var(--space-2));
+    width: min(280px, calc(100% - 2 * (var(--pad) + var(--space-2))));
     inset-inline: 0;
     margin-inline: auto;
   }
 }
 @container device-surface (max-width: 355px) and (min-height: 428px) {
   /* Keep all seven targets, including Exit, within a 320px phone. */
-  .device-studio:has(.device-exit),
   .device-studio:has(.device-exit) .device-controls {
+    max-width: calc(100cqw - var(--space-1));
     padding-inline: calc(var(--space-1) / 2);
   }
   .device-studio:has(.device-exit) .device-navigation {
     padding: 0;
     margin: 0;
-    border: 0;
+  }
+  .device-studio:has(.device-exit) .device-navigation::after {
+    content: none;
   }
 }
 @container device-surface (max-height: 390px) {
@@ -746,7 +801,8 @@
   ) {
     & > .device-toolbar {
       position: absolute;
-      inset-inline-start: var(--space-3);
+      z-index: 1;
+      inset-inline-start: var(--device-gap);
       top: 50%;
       transform: translateY(-50%);
       flex-direction: column;
@@ -769,9 +825,45 @@
       display: block;
       color: var(--link);
     }
-    & .device-surface {
-      margin-inline-start: calc(var(--device-hit) + 2 * var(--space-1) + 2px + 2 * var(--space-3));
+    & .device-studio {
+      --tools-start: calc(var(--device-rail) + 2 * var(--device-gap));
     }
+    /* A small phone can stack all three control groups above one another. */
+    @container device-live (min-height: 268px) and (520px <= width < 720px) and (aspect-ratio >= 5 / 3) {
+      & > .device-toolbar {
+        top: var(--device-gap);
+        transform: none;
+        flex-direction: row;
+      }
+      & .device-studio {
+        --tools-start: var(--device-gap);
+      }
+      & .device-pan {
+        inset-block-start: calc(var(--device-rail) + 2 * var(--device-gap));
+      }
+    }
+  }
+  /* Give the canvas matching margins even when the right rail has two columns. */
+  .device-live:not(:has(.device-issue)) .device-studio[data-portrait="true"] {
+    padding-inline: calc(var(--rail) + 2 * var(--device-gap)) var(--device-gap);
+    & .device-controls {
+      transform: none;
+    }
+    & .device-pan,
+    & .device-zoom {
+      inset-inline-start: var(--tools-start, var(--device-gap));
+    }
+    & .device-zoom {
+      --room: calc((100cqw - var(--step-width)) / 2);
+      width: clamp(176px, var(--room) - var(--tools-start, var(--device-gap)) - var(--device-gap), 248px);
+      bottom: var(--device-gap);
+    }
+  }
+  .device-zoom .seg button {
+    padding-inline: var(--space-2);
+  }
+  .device-zoom output {
+    padding-inline: var(--space-1);
   }
 }
 @container device-surface (max-height: 342px) and (min-width: 300px) {
@@ -789,6 +881,9 @@
   .device-studio:has(.device-exit) .device-navigation {
     display: contents;
   }
+  .device-studio:has(.device-exit) .device-navigation::after {
+    content: none;
+  }
 }
 @container device-surface (max-height: 298px) and (min-width: 300px) {
   .device-studio {
@@ -804,6 +899,9 @@
   }
   .device-navigation {
     display: contents;
+  }
+  .device-navigation::after {
+    content: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
