@@ -1,7 +1,7 @@
 import { createHostStore } from "@ramulus/client";
 import type { Agent, ExecutorInfo } from "@ramulus/core";
 import { createI18n } from "@ramulus/i18n";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient, FIXTURE_SHOWCASE_AGENT } from "../fixtures/index.ts";
 import { webPlatform } from "../platform.ts";
@@ -162,7 +162,10 @@ describe("Agent archive UX across Mobile H5, tabs, and conversation window", () 
       if (hubScrim) fireEvent.click(hubScrim);
       await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeNull());
 
-      // 2. Open the running showcase Agent into Mobile Detail view
+      // 2. Check the same Agent in Threads, which offers one-tap Archive in the detail header.
+      fireEvent.click(screen.getByRole("button", { name: "工作台视图 · 工作树" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /^对话/ }));
+      await screen.findByRole("button", { name: "工作台视图 · 对话" });
       const showcaseAgent = store.getState().agents.find((a) => a.id === FIXTURE_SHOWCASE_AGENT);
       expect(showcaseAgent?.state).toBe("running");
       const showcaseCardMain = [...document.querySelectorAll<HTMLButtonElement>(".mob-agent-main")].find((btn) =>
