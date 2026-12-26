@@ -1627,6 +1627,12 @@ export function workspaceMenuItems(api: ShellApi, w: Workspace): MenuItem[] {
           },
         ]
       : []),
+    { sep: true },
+    {
+      label: t("mobileTools.title"),
+      icon: "phone",
+      run: () => api.openTab(devicesKey(source?.key ?? "local"), { dest: "workbench" }),
+    },
     ...(mentionWsInCompanion.length ? [{ sep: true as const }, ...mentionWsInCompanion] : []),
     ...(isDerivedWorktree && archiveRow ? [{ sep: true as const }, archiveRow] : []),
   ]);
@@ -1664,11 +1670,6 @@ export function workspaceMenuItems(api: ShellApi, w: Workspace): MenuItem[] {
       icon: "monitor",
       run: () =>
         void import("../computer/ComputerWizard.tsx").then((m) => m.openComputerWizard(api, { workspaceId: w.id })),
-    },
-    {
-      label: t("mobileTools.title"),
-      icon: "phone",
-      run: () => api.openTab(devicesKey(source?.key ?? "local"), { dest: "workbench" }),
     },
     { sep: true },
     ...(linkItems.length

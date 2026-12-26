@@ -251,7 +251,7 @@
   margin-inline-end: auto;
   padding-inline: var(--space-2);
   border-radius: var(--radius-pill);
-  font-weight: 550;
+  font-weight: var(--weight-semibold);
   color: var(--text);
   transition: background-color var(--motion-feedback) var(--ease-standard);
 }
