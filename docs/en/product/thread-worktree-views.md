@@ -6,7 +6,7 @@
 
 Select the list heading to choose **Threads** or **Worktrees**. The heading names the view. The row above it filters by status. Tablets and desktops show a menu and phones open a bottom sheet. You can also search General settings for “Workbench view” or choose a view in the command palette.
 
-Phones start in Threads. Existing tablet and desktop windows keep Worktrees. The phone and larger layouts remember their choices independently.
+Worktrees is the default on phones, tablets and desktops. The phone and larger layouts remember their choices independently.
 
 With window settings control enabled, use `ramulus settings get general.workbenchView general.mobileWorkbenchView --target <id>` to inspect both choices. Each accepts `threads` or `worktrees`. Resetting the larger layout returns it to `default` (Worktrees) and leaves the phone choice intact.
 
@@ -55,7 +55,7 @@ Use the top left selector to narrow the list to a single workspace. Its details 
 
 ## First use and resizing
 
-On tablets and desktops the Navigation step asks “How do you find your way back to a task?” New users see “By thread” preselected. Both cards share one example. The highlighted conversation changes position while the unfinished reply stays in place. Arrow keys change the preview. The rail presets below work independently.
+On tablets and desktops the Navigation step asks “How do you find your way back to a task?” “By worktree” is preselected. Choose the simple thread list to resume a recent chat or the advanced worktree view to browse by project and checkout. Both cards share one example. The highlighted conversation changes position while the unfinished reply stays in place. Arrow keys change the preview. The rail presets below work independently.
 
 On a phone, choose the view on the Ready screen without an extra step. The primary Ready button saves the choice for the current layout. Threads can start a conversation. Worktrees opens the worktree list. A repeat tour returns to the workbench. Skipping or pressing Escape keeps your previous preference.
 

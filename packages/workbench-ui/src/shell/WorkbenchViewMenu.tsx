@@ -31,7 +31,7 @@ export function WorkbenchViewMenu({
       onClick={(event) => {
         setOpen(true);
         const items: MenuItem[] = (["threads", "worktrees"] as const).map((choice) => ({
-          label: t(`wb.view.${choice}`),
+          label: [t(`wb.view.${choice}`), t(choice === "threads" ? "wb.view.simple" : "wb.view.advanced")].join(" · "),
           sub: t(choice === "threads" ? "wb.view.threadHint" : "wb.view.treeHint"),
           icon: choice === "threads" ? "annotate" : "branch",
           checked: choice === view,

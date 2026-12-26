@@ -4638,6 +4638,21 @@
   flex: none;
   max-width: 100%;
 }
+.ob-views .wiz-opt-t b {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.ob-views .wiz-opt-t .ell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ob-views .wiz-badge {
+  background: none;
+  padding: 0;
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 400;
+}
 .ob-view-example {
   display: grid;
   min-width: 0;

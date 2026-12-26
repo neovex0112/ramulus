@@ -1116,7 +1116,7 @@ export function defaultPrefs(nativeGlass = false): Prefs {
     webLinks: "auto",
     tabRows: 2,
     workbenchView: null,
-    mobileWorkbenchView: "threads",
+    mobileWorkbenchView: "worktrees",
     closeTabsOnArchive: true,
     sendBusy: "steer",
     sendKey: "enter",
@@ -1418,7 +1418,10 @@ export function sanitizePrefs(raw: unknown, fallback: Prefs = defaultPrefs()): P
     openMode: isOpenMode(p.openMode) ? p.openMode : fallback.openMode,
     webLinks: p.webLinks === "external" || p.webLinks === "internal" ? p.webLinks : "auto",
     workbenchView: p.workbenchView === "threads" || p.workbenchView === "worktrees" ? p.workbenchView : null,
-    mobileWorkbenchView: p.mobileWorkbenchView === "worktrees" ? "worktrees" : "threads",
+    mobileWorkbenchView:
+      p.mobileWorkbenchView === "threads" || p.mobileWorkbenchView === "worktrees"
+        ? p.mobileWorkbenchView
+        : fallback.mobileWorkbenchView,
     tabRows: p.tabRows === 1 || p.tabRows === 2 || p.tabRows === 3 ? p.tabRows : fallback.tabRows,
     closeTabsOnArchive: typeof p.closeTabsOnArchive === "boolean" ? p.closeTabsOnArchive : fallback.closeTabsOnArchive,
     sendBusy,

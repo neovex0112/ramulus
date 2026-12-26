@@ -746,6 +746,8 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "wb.view.question": "タスクをどう探しますか？",
   "wb.view.byThread": "会話から",
   "wb.view.byWorktree": "作業ツリーから",
+  "wb.view.simple": "シンプル",
+  "wb.view.advanced": "詳細",
   "wb.view.threadHint": "最近の会話を再開",
   "wb.view.treeHint": "フォルダーや Git 作業ツリーから探す",
   "wb.view.exampleDraft": "リリースを確認…",

@@ -36,10 +36,13 @@ describe("phone Workbench presentation", () => {
     try {
       render(<Workbench store={store} platform={webPlatform()} storageKey={null} synthetic />);
       await waitFor(() => expect(el(linked)).toBeTruthy());
-      expect(el(".wb-view-menu")?.dataset.view).toBe("threads");
+      expect(el(".wb-view-menu")?.dataset.view).toBe("worktrees");
       const originalIds = ids();
       expect(originalIds).toContain("a-review");
-      await choose(/^工作树/);
+      await choose(/^对话 · 简洁/);
+      expect(ids()).toEqual(originalIds);
+      expect(el(".mob-ws-rail")).toBeTruthy();
+      await choose(/^工作树 · 专业/);
       expect(ids()).toEqual(originalIds);
       expect(el(".mob-ws-rail")).toBeNull();
       expect(el(`${group} ${linked}`)?.textContent).toContain("在 main 运行");
@@ -78,6 +81,7 @@ describe("phone Workbench presentation", () => {
     try {
       render(<Workbench store={store} platform={webPlatform()} storageKey={null} synthetic />);
       await waitFor(() => expect(el(linked)).toBeTruthy());
+      await choose(/^对话/);
       const child = el('.mob-subagent-row[data-mobile-agent-id="a-cite"]')!;
       fireEvent.pointerDown(child, { pointerType: "mouse", button: 2 });
       fireEvent.contextMenu(child, { button: 2 });
@@ -122,7 +126,6 @@ describe("phone Workbench presentation", () => {
     try {
       render(<Workbench store={store} platform={webPlatform()} storageKey={null} synthetic />);
       await waitFor(() => expect(el(linked)).toBeTruthy());
-      await choose(/^工作树/);
       fireEvent.click(el(".mob-scope-pill")!);
       const scope = await screen.findByRole("button", { name: /^渲染器实验/, pressed: false });
       fireEvent.click(scope);

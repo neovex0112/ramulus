@@ -755,6 +755,8 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "wb.view.question": "Как вы находите свои задачи?",
   "wb.view.byThread": "По чатам",
   "wb.view.byWorktree": "По деревьям",
+  "wb.view.simple": "Просто",
+  "wb.view.advanced": "Расширенно",
   "wb.view.threadHint": "Продолжить недавний разговор",
   "wb.view.treeHint": "Просмотреть папки и рабочие деревья Git",
   "wb.view.exampleDraft": "Проверить выпуск…",

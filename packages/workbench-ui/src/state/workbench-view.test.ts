@@ -39,11 +39,13 @@ describe("workbench view choice", () => {
       }
       const persisted = JSON.parse(localStorage.getItem(key) ?? "{}");
       persisted.state.prefs.workbenchView = "unknown";
+      persisted.state.prefs.mobileWorkbenchView = "unknown";
       persisted.state.threadSort = "manual";
       localStorage.setItem(key, JSON.stringify(persisted));
       const invalid = createUiStore(key);
       try {
         expect(invalid.getState().prefs.workbenchView).toBeNull();
+        expect(invalid.getState().prefs.mobileWorkbenchView).toBe("worktrees");
         expect(invalid.getState().threadSort).toBe("recent");
       } finally {
         invalid.dispose();
@@ -59,18 +61,18 @@ describe("workbench view choice", () => {
     localStorage.removeItem(key);
     let ui = createUiStore(key);
     try {
-      expect(ui.getState().prefs.mobileWorkbenchView).toBe("threads");
-      chooseWorkbenchView(ui, "threads");
-      chooseWorkbenchView(ui, "worktrees", true);
-      expect(workbenchView(ui.getState())).toBe("threads");
+      expect(ui.getState().prefs.mobileWorkbenchView).toBe("worktrees");
+      chooseWorkbenchView(ui, "worktrees");
+      chooseWorkbenchView(ui, "threads", true);
+      expect(workbenchView(ui.getState())).toBe("worktrees");
       expect(extractSyncedPrefs(ui.getState().prefs).data).not.toHaveProperty("mobileWorkbenchView");
       ui.dispose();
       ui = createUiStore(key);
-      expect(ui.getState().prefs.mobileWorkbenchView).toBe("worktrees");
-      expect(workbenchView(ui.getState())).toBe("threads");
-      chooseWorkbenchView(ui, "threads", true);
-      chooseWorkbenchView(ui, "worktrees");
       expect(ui.getState().prefs.mobileWorkbenchView).toBe("threads");
+      expect(workbenchView(ui.getState())).toBe("worktrees");
+      chooseWorkbenchView(ui, "worktrees", true);
+      chooseWorkbenchView(ui, "threads");
+      expect(ui.getState().prefs.mobileWorkbenchView).toBe("worktrees");
     } finally {
       ui.dispose();
       localStorage.removeItem(key);

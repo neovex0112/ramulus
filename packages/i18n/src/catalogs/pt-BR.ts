@@ -750,6 +750,8 @@ export const ptBR: Record<keyof typeof zhCN, string> = {
   "wb.view.question": "Como você encontra uma tarefa anterior?",
   "wb.view.byThread": "Por conversa",
   "wb.view.byWorktree": "Por worktree",
+  "wb.view.simple": "Simples",
+  "wb.view.advanced": "Avançado",
   "wb.view.threadHint": "Retome uma conversa recente",
   "wb.view.treeHint": "Navegue por pastas e worktrees do Git",
   "wb.view.exampleDraft": "Verifique a versão…",

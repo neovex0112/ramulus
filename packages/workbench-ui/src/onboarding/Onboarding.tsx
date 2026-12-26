@@ -279,9 +279,7 @@ export function Onboarding() {
 
   const returning = useUi((s) => s.onboarded);
   const [phoneView, setPhoneView] = useState(prefs.mobileWorkbenchView);
-  const [draftView, setDraftView] = useState<WorkbenchView>(
-    prefs.workbenchView ?? (returning ? "worktrees" : "threads"),
-  );
+  const [draftView, setDraftView] = useState<WorkbenchView>(prefs.workbenchView ?? "worktrees");
   const [activeStepId, setActiveStepId] = useState<StepId>(resolvedInitialStep);
   const [seenSteps, setSeenSteps] = useState<ReadonlySet<StepId>>(
     () => new Set<StepId>(["welcome", resolvedInitialStep]),
@@ -339,7 +337,7 @@ export function Onboarding() {
   const foundStepIndex = steps.findIndex((s) => s.id === activeStepId);
   // Keep the original id while narrowing on Layout, so widening can resume it.
   const stepIndex = foundStepIndex < 0 && activeStepId === "layout" ? steps.length - 1 : Math.max(foundStepIndex, 0);
-  const hasViewChoice = !isPhone && tier !== "mobile" && seenSteps.has("layout");
+  const largeLayout = !isPhone && tier !== "mobile";
   const step = steps[stepIndex] ?? (steps[0] as StepDef);
   const lastIndex = steps.length - 1;
 
@@ -901,13 +899,13 @@ export function Onboarding() {
       size: prefs.typography.proseSize,
       density: densityLabel,
     }),
-    layout: hasViewChoice ? [t(`wb.view.${draftView}`), layoutSummary].join(" · ") : layoutSummary,
+    layout: largeLayout ? [t(`wb.view.${draftView}`), layoutSummary].join(" · ") : layoutSummary,
   };
 
   const primaryAction = (): MessageKey => {
     if (returning) return "wb.view.return";
     if (isPhone && isHostConnected && phoneView === "worktrees") return "wb.view.openWorktrees";
-    if (!hasViewChoice) return isMobileRemote && !isHostConnected ? "ob.ready.enter" : "ob.ready.startChatting";
+    if (!largeLayout) return isMobileRemote && !isHostConnected ? "ob.ready.enter" : "ob.ready.startChatting";
     if (!connected) return "ob.ready.enter";
     if (!activeWorkspaces.length) return "wb.openFolder";
     return draftView === "worktrees" ? "wb.view.openWorktrees" : "wb.view.start";
@@ -920,9 +918,11 @@ export function Onboarding() {
         if (isPhone) {
           chooseWorkbenchView(api.ui, phoneView, true);
           if (returning || phoneView === "worktrees") return api.go("workbench");
-        } else if (hasViewChoice) chooseWorkbenchView(api.ui, draftView);
+        } else if (largeLayout && seenSteps.has("layout")) {
+          chooseWorkbenchView(api.ui, draftView);
+        }
         if (returning) return;
-        if (!hasViewChoice) {
+        if (!largeLayout) {
           if (activeWorkspaces.length) api.actions.newAgent();
           return;
         }
@@ -939,14 +939,7 @@ export function Onboarding() {
           ),
         }));
       });
-    if (
-      hasViewChoice &&
-      !returning &&
-      connected &&
-      draftView === "threads" &&
-      !selected &&
-      activeWorkspaces.length > 1
-    ) {
+    if (largeLayout && !returning && connected && draftView === "threads" && !selected && activeWorkspaces.length > 1) {
       api.overlays.menu(
         event.currentTarget,
         activeWorkspaces.map((ws) => ({
@@ -2428,7 +2421,8 @@ function WorkbenchViewOptions({
       {(["threads", "worktrees"] as const).map((mode) => (
         <WizardOptionCard
           key={mode}
-          icon={mode === "threads" ? "annotate" : "branch"}
+          leading={<Icon name={mode === "threads" ? "annotate" : "branch"} />}
+          badge={t(mode === "threads" ? "wb.view.simple" : "wb.view.advanced")}
           selected={view === mode}
           onSelect={() => {
             onHapticSelect();

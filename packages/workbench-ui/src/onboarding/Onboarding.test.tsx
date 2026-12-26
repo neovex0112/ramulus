@@ -179,17 +179,17 @@ describe("streamlined full-window onboarding", () => {
       const preview = dialog.querySelector<HTMLElement>(".ob-rpv-frame");
       expect(preview?.dataset.rail).toBe("off");
       const example = preview?.querySelector<HTMLElement>(".ob-view-example");
-      expect(example?.dataset.view).toBe("threads");
-      const viewCards = within(dialog).getByRole("radiogroup", { name: "工作台视图" });
-      const threadCard = within(viewCards).getByRole("radio", { name: /按对话/ });
-      const draft = preview?.querySelector(".ob-pv-comp")?.textContent;
-      threadCard.focus();
-      fireEvent.keyDown(threadCard, { key: "ArrowRight" });
       expect(example?.dataset.view).toBe("worktrees");
+      const viewCards = within(dialog).getByRole("radiogroup", { name: "工作台视图" });
+      const treeCard = within(viewCards).getByRole("radio", { name: /按工作树.*专业/, checked: true });
+      const threadCard = within(viewCards).getByRole("radio", { name: /按对话.*简洁/, checked: false });
+      const draft = preview?.querySelector(".ob-pv-comp")?.textContent;
+      treeCard.focus();
+      fireEvent.keyDown(treeCard, { key: "ArrowLeft" });
+      expect(example?.dataset.view).toBe("threads");
       expect(preview?.querySelector(".ob-pv-comp")?.textContent).toBe(draft);
       expect(dialog.dataset.step).toBe("layout");
-      fireEvent.click(threadCard);
-      expect(example?.dataset.view).toBe("threads");
+      expect(threadCard.getAttribute("aria-checked")).toBe("true");
       const previewModes = within(dialog).getByRole("group", { name: "切换模式" });
       expect(preview?.querySelector(".ob-rpv-side .ob-rpv-dock")?.contains(previewModes)).toBe(true);
       expect(preview?.querySelector(".ob-rpv-side")?.lastElementChild?.contains(previewModes)).toBe(true);
@@ -419,7 +419,7 @@ describe("streamlined full-window onboarding", () => {
       expect(dialog.dataset.step).toBe("layout");
       expect((within(dialog).getByRole("radio", { name: /无导航栏/ }) as HTMLInputElement).checked).toBe(true);
       fireEvent.click(within(dialog).getByRole("button", { name: /继续/ }));
-      fireEvent.click(within(dialog).getByRole("button", { name: /开始新对话/ }));
+      fireEvent.click(within(dialog).getByRole("button", { name: /打开工作树视图/ }));
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Ramulus 新手引导" })).toBeNull());
 
       // Real Workbench shell underneath now runs in no-rail mode with header switcher & bottom-left sidebar dock
@@ -478,6 +478,10 @@ describe("streamlined full-window onboarding", () => {
       expect(webDialog.dataset.profile).toBe("web-desktop");
       expect(within(webDialog).getAllByRole("tab")).toHaveLength(5);
 
+      // Jumping straight to Ready also uses the worktree default.
+      fireEvent.click(within(webDialog).getByRole("tab", { name: "准备就绪" }));
+      expect(within(webDialog).getByRole("button", { name: /打开工作树视图/ })).toBeTruthy();
+
       // Jump straight to Look & Companion via top glass pill stepper
       fireEvent.click(within(webDialog).getByRole("tab", { name: "外观与伙伴" }));
       expect(within(webDialog).getByRole("slider", { name: "透明度" })).toBeTruthy();
@@ -495,9 +499,9 @@ describe("streamlined full-window onboarding", () => {
       fireEvent.click(within(webDialog).getByRole("tab", { name: "Navigation" }));
       expect(screen.getByRole("heading", { level: 1, name: "How do you find your way back to a task?" })).toBeTruthy();
 
-      // Jump to Ready: shows "Start chatting" CTA and optional links
+      // Ready opens the selected worktree view and offers optional setup links.
       fireEvent.click(within(webDialog).getByRole("tab", { name: "Ready" }));
-      expect(screen.getByRole("button", { name: /Start a new thread/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Open worktree view/ })).toBeTruthy();
       expect(screen.getByRole("button", { name: /Add a folder/ })).toBeTruthy();
       expect(screen.getByRole("button", { name: /Pair another device/ })).toBeTruthy();
     } finally {
@@ -672,9 +676,9 @@ describe("streamlined full-window onboarding", () => {
       const phoneChoices = within(mobileDialog).getByRole("radiogroup", { name: "工作台视图" });
       const phoneThreads = within(phoneChoices).getByRole("radio", { name: /按对话/ });
       const phoneTrees = within(phoneChoices).getByRole("radio", { name: /按工作树/ });
-      expect(phoneThreads.getAttribute("aria-checked")).toBe("true");
-      fireEvent.click(phoneTrees);
       expect(phoneTrees.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(phoneThreads);
+      expect(phoneThreads.getAttribute("aria-checked")).toBe("true");
       expect(mobileDialog.dataset.step).toBe("ready");
       expect(screen.getByText("触控与手势速览")).toBeTruthy();
       expect(screen.getByText("横滑切换")).toBeTruthy();

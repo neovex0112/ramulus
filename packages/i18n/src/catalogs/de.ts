@@ -750,6 +750,8 @@ export const de: Record<keyof typeof zhCN, string> = {
   "wb.view.question": "Wie findest du deine Aufgaben wieder?",
   "wb.view.byThread": "Nach Chat",
   "wb.view.byWorktree": "Nach Worktree",
+  "wb.view.simple": "Einfach",
+  "wb.view.advanced": "Erweitert",
   "wb.view.threadHint": "Letzte Unterhaltung fortsetzen",
   "wb.view.treeHint": "Ordner und Git-Worktrees durchsuchen",
   "wb.view.exampleDraft": "Release prüfen…",

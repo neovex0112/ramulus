@@ -743,6 +743,8 @@ export const ko: Record<keyof typeof zhCN, string> = {
   "wb.view.question": "이전 작업을 어떻게 찾으시나요?",
   "wb.view.byThread": "대화별",
   "wb.view.byWorktree": "워크트리별",
+  "wb.view.simple": "간편",
+  "wb.view.advanced": "고급",
   "wb.view.threadHint": "최근 대화 이어가기",
   "wb.view.treeHint": "폴더 및 Git 워크트리 탐색",
   "wb.view.exampleDraft": "릴리스 확인…",
