@@ -15,6 +15,8 @@ import {
   toggleBuiltinSkillInPolicy,
 } from "@ramulus/core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeviceAccess } from "../../device-management/access.ts";
+import { openManagement } from "../../device-management/DevicePanel.tsx";
 import { useHostStore, useHostTree } from "../../host.tsx";
 import { useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
@@ -932,7 +934,7 @@ export function BuiltinSkillsSection({
     return map;
   }, [library, profilesRes.data, suitesRes.data]);
 
-  const [sectionOpen, setSectionOpen] = useState(false);
+  const [sectionOpen, setSectionOpen] = useState<boolean>();
   const [searchOpen, setSearchOpen] = useState(true);
   useEffect(() => {
     if (search) setSearchOpen(true);
@@ -976,6 +978,7 @@ export function BuiltinSkillsSection({
   }, [matches]);
 
   const visible = search || category === "all" ? matches : matches.filter((s) => builtinSkillCategory(s) === category);
+  const management = useDeviceAccess();
   if (!matches.length) return null;
 
   const syncedExternally = Boolean(settings.nativeSync.enabled && settings.nativeSync.includeBuiltinSkills);
@@ -986,7 +989,13 @@ export function BuiltinSkillsSection({
     });
   };
 
+  const canEditDefaults = !management.remote || management.trust?.domains.includes("defaults");
   const updateBuiltinPolicy = async (nextPolicy: ReturnType<typeof normalizeBuiltinSkillsPolicy>) => {
+    if (management.remote) {
+      if (canEditDefaults)
+        openManagement(api, { task: { kind: "defaults", expected: builtinPolicy, value: nextPolicy } });
+      return;
+    }
     const ok = await mutation.perform({
       type: "library.settings.update",
       commandId: newCommandId(),
@@ -1002,7 +1011,11 @@ export function BuiltinSkillsSection({
       <Disclosure
         variant="section"
         className="lib-builtin-disclosure"
-        open={search ? searchOpen : sectionOpen}
+        open={
+          search
+            ? searchOpen
+            : (sectionOpen ?? (management.remote && !library.some((e) => e.resource.kind === "skill")))
+        }
         onToggle={search ? setSearchOpen : setSectionOpen}
         summary={
           <span className="lib-builtin-summary">
@@ -1051,11 +1064,15 @@ export function BuiltinSkillsSection({
                   aria-checked={masterOn}
                   aria-label={t("draft.builtins.masterAria")}
                   className="switch"
-                  disabled={mutation.locked}
+                  disabled={mutation.locked || !canEditDefaults}
                   onClick={() => void updateBuiltinPolicy(toggleAllBuiltinSkillsInPolicy(!masterOn))}
                 />
               </label>
-              {onOpenNativeSync ? (
+              {management.remote ? (
+                !canEditDefaults ? (
+                  <span className="dim">{t(mutation.canWrite ? "management.readonly" : "management.viewOnly")}</span>
+                ) : null
+              ) : onOpenNativeSync ? (
                 <button
                   type="button"
                   className="btn xs ghost"
@@ -1131,7 +1148,7 @@ export function BuiltinSkillsSection({
                         aria-checked={isEnabled}
                         aria-label={showFriendlyTitle ? `${loc.title} (${skill.name})` : skill.name}
                         className="switch"
-                        disabled={mutation.locked}
+                        disabled={mutation.locked || !canEditDefaults}
                         data-builtin-lib-toggle={skill.name}
                         onClick={() =>
                           void updateBuiltinPolicy(

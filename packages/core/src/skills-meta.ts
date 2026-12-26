@@ -147,6 +147,7 @@ export const BUILTIN_GENERAL_SKILL_SLUGS = [
   "ramulus-workspace-ops",
   "ramulus-history",
   "ramulus-library",
+  "ramulus-settings",
   "ramulus-core",
   "ramulus-help",
 ] as const;
