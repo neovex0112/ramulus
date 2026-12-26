@@ -383,7 +383,8 @@ describe("stageBuiltinsCatalog", () => {
         .sort();
 
     const skills = listDirs("skills");
-    expect(skills).toHaveLength(17);
+    expect(skills).toHaveLength(18);
+    expect(skills).toContain("ramulus-native-cli");
     expect(skills).toContain("ramulus-video-studio");
     for (const page of ["timeline.md", "production.md"]) {
       expect(existsSync(join(stagedDir, "skills", "ramulus-video-studio", "references", page))).toBe(true);

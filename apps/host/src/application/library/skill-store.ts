@@ -20,7 +20,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
-import type { LibraryEntry, LibrarySkill, SkillFileContent, SkillFileList, SkillFileSummary } from "@ramulus/core";
+import {
+  type LibraryEntry,
+  type LibrarySkill,
+  NativeCliDeclarations,
+  type SkillFileContent,
+  type SkillFileList,
+  type SkillFileSummary,
+} from "@ramulus/core";
 import { computeTreeDigest, parseFrontmatter } from "@ramulus/profile";
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -142,12 +149,13 @@ function atomicWriteFile(filePath: string, content: string | Buffer): void {
   }
 }
 
-function renderSkillMarkdown(skill: LibrarySkill): string {
+export function renderSkillMarkdown(skill: LibrarySkill): string {
   const frontLines = [
     `name: ${skill.name}`,
     `description: ${JSON.stringify(skill.description)}`,
     ...(skill.disableModelInvocation ? [`disable-model-invocation: true`] : []),
     ...(skill.userInvocable === false ? [`user-invocable: false`] : []),
+    ...(skill.nativeTools?.length ? [`nativeTools: ${JSON.stringify(skill.nativeTools)}`] : []),
     ...(skill.argumentHint ? [`argument-hint: ${JSON.stringify(skill.argumentHint)}`] : []),
   ];
   return `---\n${frontLines.join("\n")}\n---\n\n${skill.text.trim()}\n`;
@@ -329,6 +337,7 @@ export function extractSkillMetadataFromDir(
   const raw = existsSync(skillMdPath) ? readFileSync(skillMdPath, "utf8") : "";
   const parsed = parseFrontmatter(raw);
   const fm = parsed.data;
+  const nativeTools = NativeCliDeclarations.safeParse(fm.nativeTools);
   const rawName = typeof fm.name === "string" && fm.name.trim() ? fm.name.trim() : (fallback.name ?? "skill");
   const slug =
     rawName
@@ -382,6 +391,7 @@ export function extractSkillMetadataFromDir(
     ...(disableModelInvocation ? { disableModelInvocation: true } : {}),
     ...(userInvocable === false ? { userInvocable: false } : {}),
     ...(argumentHint ? { argumentHint } : {}),
+    ...(nativeTools.success && nativeTools.data.length ? { nativeTools: [...new Set(nativeTools.data)] } : {}),
     ...(fallback.linkedDir ? { linkedDir: fallback.linkedDir } : {}),
     ...(hasCode ? { hasCode: true } : {}),
     ...(assetFiles.length ? { assetFiles: assetFiles.slice(0, 256) } : {}),

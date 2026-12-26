@@ -20,6 +20,8 @@ import { sourceDisplayName } from "../host/use-connection-state.ts";
 import { runCommand, useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { Icon, type IconName } from "../icons.tsx";
+import { nativeCliLinks } from "../native-cli-links.ts";
+import { openExternalUrl } from "../platform-io.ts";
 import type { ShellApi } from "../shell/api.ts";
 import { useUi } from "../state/ui-store.ts";
 import { CloneProgressCard } from "../ui/CloneProgressCard.tsx";
@@ -2364,7 +2366,16 @@ function AddWorkspaceDialog({
                     </div>
                   </div>
                 ) : (
-                  <span className="help">{t("create.clone.ghUnavailable")}</span>
+                  <span className="help">
+                    {t("create.clone.ghUnavailable")}{" "}
+                    <button
+                      type="button"
+                      className="btn xs"
+                      onClick={() => openExternalUrl(nativeCliLinks.gh, api.platform)}
+                    >
+                      {t("nativeCli.gh")} <Icon name="externalLink" cls="xs" />
+                    </button>
+                  </span>
                 )}
 
                 <Disclosure

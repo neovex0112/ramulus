@@ -1935,6 +1935,92 @@
 }
 
 /* ── Settings › System & Environment Doctor ──────── */
+.native-cli-page .native-cli-install {
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
+}
+.native-cli-install > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  transition: opacity var(--motion-feedback) var(--ease-standard);
+}
+.native-cli-install > span > :first-child {
+  width: 1em;
+  height: 1em;
+}
+.native-cli-install[aria-busy="true"] > span:first-child,
+.native-cli-install[aria-busy="false"] > span:last-child {
+  opacity: 0;
+}
+.native-cli-page .sys-toolbar-acts {
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+.native-cli-row > .ctl {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.native-cli-row .cmd-line {
+  max-width: 100%;
+  width: fit-content;
+}
+.native-cli-row .cmd-line code {
+  flex: auto;
+}
+.native-cli-page .native-cli-filter {
+  background: color-mix(in oklab, var(--status-attention) 9%, transparent);
+}
+.native-cli-page .native-cli-filter[aria-pressed="true"] {
+  color: var(--status-attention);
+  background: color-mix(in oklab, var(--status-attention) 16%, transparent);
+}
+.native-cli-page .set-status {
+  height: auto;
+  min-height: 20px;
+  white-space: normal;
+}
+@container settings (max-width: 520px) {
+  .native-cli-page .sys-toolbar-acts {
+    margin-inline-start: 0;
+  }
+  .native-cli-row {
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+  }
+  .native-cli-row .rt {
+    display: contents;
+  }
+  .native-cli-row .rt > :is(b, .set-sub) {
+    flex-basis: 100%;
+  }
+  .native-cli-row .set-sub {
+    margin: 0 0 var(--space-1);
+  }
+  .native-cli-row .cmd-line {
+    margin: 0;
+  }
+  .native-cli-row > .ctl {
+    margin-inline-start: auto;
+  }
+}
+:root[data-pointer="coarse"] .native-cli-page :is(.btn, .ibtn, .native-cli-filter),
+:root[data-tier="mobile"] .native-cli-page :is(.btn, .ibtn, .native-cli-filter) {
+  min-height: 44px;
+  min-width: 44px;
+}
+:root[data-pointer="coarse"] .native-cli-page .cmd-line,
+:root[data-tier="mobile"] .native-cli-page .cmd-line {
+  padding-block: 0;
+}
+.native-cli-skills {
+  margin-block: var(--space-4);
+}
 .sys-toolbar {
   display: flex;
   align-items: center;

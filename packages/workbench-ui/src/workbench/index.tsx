@@ -46,8 +46,10 @@ import {
   terminalMenuItems,
   toggleArchive,
 } from "./actions.tsx";
+import { deviceHostKey, tabletDevice } from "./device-selection.ts";
 import {
   agentKey,
+  devicesKey,
   diffTarget,
   FLEX_TYPES,
   keyArg,
@@ -64,6 +66,7 @@ import {
   ComputerTabView,
   ContextInspector,
   Conversation,
+  DevicesView,
   DiffView,
   FileView,
   GoalEditorView,
@@ -205,6 +208,7 @@ export function useWorkbenchTabInfo(key: string): TabInfo {
   const termWsId = term?.workspaceId ?? hostTerm?.workspaceId;
   const termWs = useHostTree((s) => (termWsId ? s.workspaces.find((w) => w.id === termWsId) : undefined));
   const termRuntime = useTerminalRuntime(type === "term" ? arg : null);
+  const deviceTab = useUi((s) => (type === "devices" ? s.deviceTabs[key] : undefined));
   const browserTab = useUi((s) => (type === "browser" ? s.browsers[key] : undefined));
   const hostBrowser = useHostTree((s) =>
     type === "browser" ? s.browserSessions?.find((sess) => sess.id === arg) : undefined,
@@ -532,6 +536,13 @@ export function useWorkbenchTabInfo(key: string): TabInfo {
           : {}),
       };
     }
+    case "devices":
+      return {
+        title:
+          deviceTab?.device.name ??
+          t(key === devicesKey(deviceHostKey(key)) ? "mobileTools.title" : "mobileTools.choose"),
+        icon: deviceTab && tabletDevice(deviceTab.device) ? "tablet" : "phone",
+      };
     case "computer": {
       const compTitle = computerSession ? computerSessionTitle(computerSession, t("tab.computer")) : t("tab.computer");
       const compTip = [compTitle, sessionOwnerTitle ? t("sessions.ownerBy", { name: sessionOwnerTitle }) : null]
@@ -626,6 +637,10 @@ export function WorkbenchTabRender({ tabKey, paneId, hidden }: { tabKey: string;
       );
     case "browser":
       return <BrowserView tabKey={tabKey} hidden={!!hidden} paneId={paneId} />;
+    case "devices":
+      return (
+        <DevicesView key={tabKey} tabKey={tabKey} hostKey={deviceHostKey(tabKey)} hidden={!!hidden} paneId={paneId} />
+      );
     case "computer":
       return <ComputerTabView sessionId={arg} hidden={!!hidden} paneId={paneId} />;
     case "context": {
@@ -1245,6 +1260,19 @@ export function workbenchDest(): DestDef {
             label: t("wb.newComputer"),
             icon: "monitor",
             run: () => void import("../computer/ComputerWizard.tsx").then((m) => m.openComputerWizard(api, { paneId })),
+          },
+          {
+            label: t("mobileTools.title"),
+            icon: "phone",
+            run: () =>
+              api.openTab(
+                devicesKey(
+                  (workspace ? api.host.directory?.sourceForWorkspace(workspace)?.key : null) ??
+                    api.host.getState().hostSources?.[0]?.key ??
+                    "local",
+                ),
+                { paneId, dest: "workbench" },
+              ),
           },
           ...(studio ? [studio] : []),
           {

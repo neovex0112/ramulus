@@ -50,6 +50,7 @@ const BUILTIN_SKILL_GROUP_BY_NAME: Readonly<Record<string, BuiltinSkillGroupId>>
   "ramulus-workspace-ops": "core",
   "ramulus-history": "core",
   "ramulus-library": "core",
+  "ramulus-native-cli": "core",
   "ramulus-core": "core",
   "ramulus-help": "core",
 };
@@ -67,6 +68,7 @@ const BUILTIN_SKILL_ICON_BY_NAME: Readonly<Record<string, IconName>> = {
   "ramulus-workspace-ops": "term",
   "ramulus-history": "history",
   "ramulus-library": "puzzle",
+  "ramulus-native-cli": "term",
   "ramulus-core": "code",
   "ramulus-help": "info",
 };
