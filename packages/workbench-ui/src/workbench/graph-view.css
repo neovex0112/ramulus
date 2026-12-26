@@ -1185,6 +1185,7 @@
   overflow-wrap: anywhere;
 }
 .graph-inspector .graph-act-row {
+  container: graph-actions / inline-size;
   flex-wrap: nowrap;
   gap: 6px;
 }
@@ -1197,6 +1198,15 @@
 .graph-inspector .graph-act-more {
   flex: none;
   margin-inline-start: auto;
+}
+/* Both a narrow sheet and a landscape side panel can have little room for labels. */
+@container graph-actions (max-width: 288px) {
+  .graph-inspector .graph-act-row .btn {
+    padding-inline: 6px;
+  }
+  .graph-act-row .btn > .i {
+    display: none;
+  }
 }
 .graph-inspector.is-sheet > .graph-act-row {
   flex: none;
