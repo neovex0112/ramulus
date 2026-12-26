@@ -1960,7 +1960,7 @@ function archiveAgent(ctx: CommandContext, cmd: CommandOf<"agent.archive">, now:
       agents: allAgents,
       runs: scheduler?.liveRuns() ?? [],
       schedules: scheduler?.schedules() ?? [],
-      isRuntimeActive: (id: string) => runtime.isActive(id) || runtime.isStarting(id),
+      isRuntimeActive: (id: string) => runtime.isActiveForArchive(id),
       hasOpenRequest: (id: string) => runtime.openRequestKind(id),
     };
     const blocker = getAgentArchiveBlocker(a, checkCtx);
@@ -1982,7 +1982,7 @@ function archiveAgent(ctx: CommandContext, cmd: CommandOf<"agent.archive">, now:
 
     const cancelledQueued = scheduler?.cancelQueuedForAgents(targetIdSet, "Cancelled because Agent was archived") ?? 0;
     const needsAsyncRuntimeStop = targets.some(
-      (t) => runtime.isActive(t.id) || runtime.isStarting(t.id) || runtime.openRequestKind(t.id) !== null,
+      (t) => runtime.isActiveForArchive(t.id) || runtime.openRequestKind(t.id) !== null,
     );
 
     if (!needsAsyncRuntimeStop) {
@@ -2084,7 +2084,7 @@ function archiveAgentBatch(
         agents: allAgents,
         runs,
         schedules,
-        isRuntimeActive: (id: string) => runtime.isActive(id) || runtime.isStarting(id),
+        isRuntimeActive: (id: string) => runtime.isActiveForArchive(id),
         hasOpenRequest: (id: string) => runtime.openRequestKind(id),
       };
       const blocker = getAgentArchiveBlocker(a, checkCtx);
@@ -2129,7 +2129,7 @@ function archiveAgentBatch(
     const cancelledQueued = scheduler?.cancelQueuedForAgents(toStopIds, "Cancelled because Agent was archived") ?? 0;
     const stopOrder = [...toMutate.values()].filter((t) => toStopIds.has(t.id)).reverse();
     const needsAsyncRuntimeStop = stopOrder.some(
-      (t) => runtime.isActive(t.id) || runtime.isStarting(t.id) || runtime.openRequestKind(t.id) !== null,
+      (t) => runtime.isActiveForArchive(t.id) || runtime.openRequestKind(t.id) !== null,
     );
     if (needsAsyncRuntimeStop) {
       return async () => {
