@@ -23,7 +23,16 @@ import {
   DEFAULT_COMPUTER_SETTINGS,
   splitHostScope,
 } from "@ramulus/core";
-import { type MouseEventHandler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEventHandler,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useComputerDestStore } from "../destinations/computer/store.ts";
 import { classifyUserError } from "../errors.ts";
 import { runCommand, useHostTree } from "../host.tsx";
@@ -2030,12 +2039,17 @@ export function ComputerStageView({
   });
 
   const voice = realtimeAudio ? audio : localVoice;
+  const standardMic = canUseLiveMic && !realtimeAudio;
+  const preview = standardMic && localVoice.phase === "listening" ? localVoice.interimText : "";
+  const catchingUp = !!preview && localVoice.interimCatchingUp === true;
+  const updatePreview = useEffectEvent((text: string, behind: boolean) => task.previewVoice(text, behind));
+  // A new speech onset can arrive while the previous interim is still
+  // visible. Only a recognizer change may introduce another preview.
+  useLayoutEffect(() => {
+    updatePreview(preview, catchingUp);
+  }, [preview, catchingUp]);
   useEffect(() => {
-    // Standard Live receives a rolling recognizer preview before the final
-    // phrase. Admit a debounced, multi-word preview so the Agent can prepare
-    // early while the final transcript remains authoritative.
-    if (!realtimeAudio) task.previewVoice(canUseLiveMic ? localVoice.interimText : "");
-    task.continueVoice(canUseLiveMic && voice.phase === "listening");
+    task.continueVoice(standardMic && voice.phase === "listening", standardMic && voice.phase === "transcribing");
   });
   const activeVoice = imePillOpen ? imeVoice : voice;
   const dictation = imePillOpen ? imeVoice : localVoice;
@@ -4296,7 +4310,7 @@ export function ComputerStageView({
                     data-state={micError ? "error" : liveOrbState}
                     data-testid="computer-live-mic"
                     aria-label={micLabel}
-                    data-tip={micLabel}
+                    data-tip={micOpen ? undefined : micLabel}
                     aria-description={micHint || (task.standard ? task.sharingNotice : undefined)}
                     aria-pressed={micOpen}
                     aria-busy={micPending || transcribing || undefined}

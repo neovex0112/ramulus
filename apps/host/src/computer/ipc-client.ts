@@ -283,6 +283,8 @@ export interface MediaPipeFrame {
   payload: Uint8Array;
 }
 
+export class IpcCallTimeout extends Error {}
+
 export class IpcRpcError extends Error {
   readonly code: number;
   readonly rpcCode: string | undefined;
@@ -795,7 +797,7 @@ export class PersistentIpcClient extends EventEmitter<PersistentIpcEvents> {
         } catch {
           // ignore
         }
-        reject(new Error(`Control RPC '${method}' timed out after ${effectiveTimeoutMs}ms`));
+        reject(new IpcCallTimeout(`Control RPC '${method}' timed out after ${effectiveTimeoutMs}ms`));
       }, effectiveTimeoutMs);
       timer.unref?.();
 
