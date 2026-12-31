@@ -17,6 +17,21 @@ describe("normalizeWorkspacePath", () => {
       external: true,
     });
   });
+
+  it("normalizes URI-rooted Windows drive paths reported by ACP agents", () => {
+    expect(
+      normalizeWorkspacePath(
+        "/D:/workspace/games/巷口便当铺/tests/ui-baseline/04-settings.png",
+        "D:\\workspace\\games\\巷口便当铺",
+      ),
+    ).toEqual({ path: "tests/ui-baseline/04-settings.png" });
+    expect(normalizeWorkspacePath("/C:/Users/me/.agents/skills/image-gen/SKILL.md", "D:\\repo")).toEqual({
+      path: "C:/Users/me/.agents/skills/image-gen/SKILL.md",
+      external: true,
+    });
+    expect(normalizeWorkspacePath("src\\ui\\Button.tsx", "D:/repo")).toEqual({ path: "src/ui/Button.tsx" });
+    expect(normalizeWorkspacePath("/repo/src/app.ts", "D:\\repo")).toEqual({ path: "src/app.ts" });
+  });
 });
 
 describe("adapter diff normalization", () => {

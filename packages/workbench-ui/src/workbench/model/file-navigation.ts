@@ -332,6 +332,18 @@ export interface ResolvedToolPath {
 }
 
 /**
+ * Repairs legacy tool locations persisted by earlier Windows agy builds, where URI-rooted paths
+ * (`/D:/repo/a.png`) were resolved against the Host's current drive (`C:/D:/repo/a.png`).
+ * Windows path segments cannot contain `:`, so a `drive:/drive:/...` prefix is always corrupted.
+ */
+const MANGLED_WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:[\\/]([A-Za-z]:[\\/].*)$/;
+
+function repairMangledWindowsDrivePath(rawPath: string): { path: string; repaired: boolean } {
+  const match = MANGLED_WINDOWS_DRIVE_PREFIX.exec(rawPath);
+  return match?.[1] ? { path: match[1], repaired: true } : { path: rawPath, repaired: false };
+}
+
+/**
  * Resolves a tool-call location or diff path (including `external: true` absolute paths)
  * against the active workspace and same-Host registered sibling worktrees / workspaces.
  */
@@ -342,8 +354,11 @@ export function resolveToolPathTarget(
   workspaces?: readonly WorkspacePathCandidate[] | null,
 ): ResolvedToolPath | null {
   if (!rawPath) return null;
-  if (!external) {
-    const clean = parsePathWithLocation(rawPath)
+  const repaired = repairMangledWindowsDrivePath(rawPath);
+  const effectivePath = repaired.path;
+  const effectiveExternal = Boolean(external) || repaired.repaired;
+  if (!effectiveExternal) {
+    const clean = parsePathWithLocation(effectivePath)
       .path.replace(/^(?:\.\/)+/, "")
       .replace(/^\/+/, "");
     return clean
@@ -361,7 +376,7 @@ export function resolveToolPathTarget(
   const candidates = workspaces ?? [];
   const activeWs = candidates.find((w) => w.id === activeWorkspaceId);
   const resolved = resolveFileTarget({
-    href: rawPath,
+    href: effectivePath,
     activeWorkspaceId,
     activeWorkspacePath: activeWs?.path ?? null,
     workspaces: candidates,

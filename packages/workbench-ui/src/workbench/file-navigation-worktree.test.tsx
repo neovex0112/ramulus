@@ -1359,6 +1359,33 @@ describe("FileView, DocumentPreview, Thread & WorktreeDiffView cross-worktree in
     });
   });
 
+  it("repairs legacy Windows URI-rooted tool paths mangled onto the process drive", () => {
+    const ws = {
+      id: "w-main",
+      path: "D:\\workspace\\games\\巷口便当铺\\巷口便当铺",
+      hostId: "h1",
+      repoKey: null,
+      branch: null,
+      name: "巷口便当铺",
+      archived: false,
+    };
+    const target = resolveToolPathTarget(
+      "C:/D:/workspace/games/巷口便当铺/巷口便当铺/tests/ui-baseline/04-settings.png",
+      true,
+      "w-main",
+      [ws],
+    );
+    expect(target).toMatchObject({
+      workspaceId: "w-main",
+      path: "tests/ui-baseline/04-settings.png",
+      crossWorkspace: false,
+    });
+    expect(resolveToolPathTarget("C:/C:/Users/me/shot.png", true, "w-main", [ws])).toMatchObject({
+      workspaceId: "hostfs_c",
+      path: "Users/me/shot.png",
+    });
+  });
+
   it("linkifies inline outside-workspace file code refs while leaving bare shell binaries plain", () => {
     const onOpenFile = vi.fn();
     const onLink = vi.fn();
