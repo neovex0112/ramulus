@@ -116,7 +116,7 @@ import {
   pendingQuestions,
   recordOptimisticTurnStart,
 } from "./model/entries.ts";
-import { openWorkspaceFile, openWorkspaceFileLink, toWorkspaceCandidates } from "./model/file-navigation.ts";
+import { openResolvedWorkspaceFile, openWorkspaceFileLink, toWorkspaceCandidates } from "./model/file-navigation.ts";
 import { fileMentions } from "./model/mentions.ts";
 import { sameThreadTasks, threadTasks } from "./model/native-tasks.ts";
 import { usePendingForks } from "./model/pending-forks.ts";
@@ -3010,7 +3010,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
             knownFiles,
             workspaces: workspaceCandidates,
             openFile: (path, line, opts) => {
-              openWorkspaceFile(api, {
+              openResolvedWorkspaceFile(api, {
                 workspaceId: opts?.workspaceId ?? wsId,
                 path,
                 line,
