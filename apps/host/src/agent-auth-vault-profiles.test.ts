@@ -1573,7 +1573,7 @@ describe("SecretVault, Isolated Profiles, AuthResolver, and AuthService", () => 
     }
   });
 
-  it("runs agy terminal login under acp and verifies both Google flows before reporting success", async () => {
+  it("runs real node-pty for agy acp --login and verifies both Google flows before reporting success", async () => {
     const dir = mkdtempSync(join(tmpdir(), "agy 登录 "));
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
     const cli = join(dir, "agy.mjs");
@@ -1583,6 +1583,7 @@ describe("SecretVault, Isolated Profiles, AuthResolver, and AuthService", () => 
 import { writeFileSync } from "node:fs";
 writeFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(2)));
 if (process.argv[2] !== "acp" || process.argv[3] !== "--login") process.exit(2);
+if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") process.exit(3);
 `,
       { mode: 0o755 },
     );
