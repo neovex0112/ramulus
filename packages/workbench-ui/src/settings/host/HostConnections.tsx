@@ -3499,7 +3499,7 @@ export function HostConnections({
         ) : (
           <div className="host-empty-state" role="status">
             <span className="host-empty-state-mark" aria-hidden="true">
-              <Icon name={remote ? "server" : "users"} cls="md" />
+              <Icon name={remote ? "server" : "user"} cls="md" />
             </span>
             <div className="host-empty-state-copy">
               <strong>{t(remote ? "host.noRemote" : "peers.empty")}</strong>
