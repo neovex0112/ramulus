@@ -15,7 +15,9 @@ import { writeClipboardText } from "../actions.tsx";
 import { fileKey } from "../keys.ts";
 import {
   type FileLocationRange,
+  isWindowsWorkspace,
   parsePathWithLocation,
+  resolveAbsoluteFileTarget,
   resolveFileTarget,
   type WorkspacePathCandidate,
 } from "../rich/workspace-href.ts";
@@ -78,7 +80,7 @@ export function openWorkspaceFile(api: ShellApi, opts: OpenWorkspaceFileOptions)
 
 // Paths from the href resolver and Host are already literal filenames. Parsing
 // them again would turn e.g. a decoded "#L2" into a jump or "%20" into a space.
-function openResolvedWorkspaceFile(api: ShellApi, opts: OpenWorkspaceFileOptions): void {
+export function openResolvedWorkspaceFile(api: ShellApi, opts: OpenWorkspaceFileOptions): void {
   const cleanPath = opts.path.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
   if (!cleanPath) return;
 
@@ -331,17 +333,9 @@ export interface ResolvedToolPath {
   workspaceLabel: string | null;
 }
 
-/**
- * Repairs legacy tool locations persisted by earlier Windows agy builds, where URI-rooted paths
- * (`/D:/repo/a.png`) were resolved against the Host's current drive (`C:/D:/repo/a.png`).
- * Windows path segments cannot contain `:`, so a `drive:/drive:/...` prefix is always corrupted.
- */
-const MANGLED_WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:[\\/]([A-Za-z]:[\\/].*)$/;
-
-function repairMangledWindowsDrivePath(rawPath: string): { path: string; repaired: boolean } {
-  const match = MANGLED_WINDOWS_DRIVE_PREFIX.exec(rawPath);
-  return match?.[1] ? { path: match[1], repaired: true } : { path: rawPath, repaired: false };
-}
+// Windows agents can report /D:/... directly, or as C:/D:/... in older transcripts.
+// On POSIX both colons may be literal parts of a workspace-relative filename.
+const LEGACY_WINDOWS_DRIVE = /^(?:[a-z]:)?[\\/](?=[a-z]:[\\/])/i;
 
 /**
  * Resolves a tool-call location or diff path (including `external: true` absolute paths)
@@ -354,10 +348,16 @@ export function resolveToolPathTarget(
   workspaces?: readonly WorkspacePathCandidate[] | null,
 ): ResolvedToolPath | null {
   if (!rawPath) return null;
-  const repaired = repairMangledWindowsDrivePath(rawPath);
-  const effectivePath = repaired.path;
-  const effectiveExternal = Boolean(external) || repaired.repaired;
-  if (!effectiveExternal) {
+  const candidates = workspaces ?? [];
+  const activeWs = candidates.find((w) => w.id === activeWorkspaceId);
+  const windows = isWindowsWorkspace(activeWs?.path);
+  const path = windows ? rawPath.replace(LEGACY_WINDOWS_DRIVE, "") : rawPath;
+  const fileUrl = /^file:\//i.test(path);
+  if (!fileUrl && /^[a-z][a-z0-9+.-]+:\/\//i.test(path)) return null;
+  const absolute = (windows && isWindowsWorkspace(path)) || (external && path.startsWith("/"));
+  // Locations are filenames, not Markdown. Quote URL delimiters before the shared link parser.
+  const effectivePath = fileUrl ? path : path.replace(/[%#?]/g, encodeURIComponent);
+  if (!external && !absolute && !fileUrl) {
     const clean = parsePathWithLocation(effectivePath)
       .path.replace(/^(?:\.\/)+/, "")
       .replace(/^\/+/, "");
@@ -373,14 +373,14 @@ export function resolveToolPathTarget(
         }
       : null;
   }
-  const candidates = workspaces ?? [];
-  const activeWs = candidates.find((w) => w.id === activeWorkspaceId);
-  const resolved = resolveFileTarget({
-    href: effectivePath,
-    activeWorkspaceId,
-    activeWorkspacePath: activeWs?.path ?? null,
-    workspaces: candidates,
-  });
+  const resolved = absolute
+    ? resolveAbsoluteFileTarget(path.replaceAll("\\", "/"), activeWorkspaceId, candidates)
+    : resolveFileTarget({
+        href: effectivePath,
+        activeWorkspaceId,
+        activeWorkspacePath: activeWs?.path ?? null,
+        workspaces: candidates,
+      });
   if (resolved.kind === "external-local") {
     const located = hostFsLocation(resolved.absPath, activeWorkspaceId);
     return located

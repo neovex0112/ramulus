@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudeDiffs } from "../claude.ts";
 import { changeDiffs } from "../codex.ts";
+import { parseAgyWorkspaceUris } from "./acp-discovery.ts";
 import { composeTurnText, isImageAttachment, readImageBase64 } from "./attachments.ts";
 import { normalizeWorkspacePath } from "./paths.ts";
 
@@ -32,6 +33,37 @@ describe("normalizeWorkspacePath", () => {
     expect(normalizeWorkspacePath("src\\ui\\Button.tsx", "D:/repo")).toEqual({ path: "src/ui/Button.tsx" });
     expect(normalizeWorkspacePath("/repo/src/app.ts", "D:\\repo")).toEqual({ path: "src/app.ts" });
   });
+
+  it.each([
+    ["D:\\repo", "\\d:\\REPO\\a.png", { path: "a.png" }],
+    ["D:/repo", "file:///D:/repo/图%20%23%2520.png", { path: "图 #%20.png" }],
+    ["D:/repo", "C:/D:/repo/a.png", { path: "a.png" }],
+    ["D:/repo", "file:///C:/D:/repo/a.png", { path: "a.png" }],
+    ["D:/repo", "file:///D%3A/repo/a.png", { path: "a.png" }],
+    ["D:/repo", "file:///D:/repo/a%00.png", { path: "" }],
+    ["D:/repo", "https://example.org/test.png", { path: "" }],
+    ["D:/repo", "file:///D:/repo/a%2Fb.png", { path: "" }],
+    ["/repo", "file://other/path.png", { path: "" }],
+    ["D:/repo", "file:///C:/folder/a%20b.png", { path: "C:/folder/a b.png", external: true }],
+    ["D:/repo", "/D:/repo/a%20b#1.png", { path: "a%20b#1.png" }],
+    ["D:/repo", "/d:/repo/../other/a.ts", { path: "d:/other/a.ts", external: true }],
+    ["//server/share/repo", "\\\\SERVER\\share\\repo\\a.ts", { path: "a.ts" }],
+    ["\\\\server\\share\\repo", "file://server/share/repo/a%20b.ts", { path: "a b.ts" }],
+    ["/repo", "/D:/repo/a.ts", { path: "/D:/repo/a.ts", external: true }],
+    ["/repo", "C:/D:/file.png", { path: "C:/D:/file.png" }],
+    ["/repo", "file:///repo/a%20b.ts", { path: "a b.ts" }],
+  ] as const)("resolves %s and %s using the workspace path format", (cwd, raw, expected) => {
+    expect(normalizeWorkspacePath(raw, cwd)).toEqual(expected);
+  });
+});
+
+it("uses the same agy workspace across history, usage and tool paths", () => {
+  const metadata = JSON.stringify(["file:///D:/My%20Project", "/D:/My Project", "file:///D:/invalid%2Fpath"]);
+  expect(parseAgyWorkspaceUris(metadata, "D:\\My Project").map((p) => p.replaceAll("\\", "/"))).toEqual([
+    "D:/My Project",
+    "D:/My Project",
+  ]);
+  expect(parseAgyWorkspaceUris("/D:/My Project", "/repo")).toEqual(["/D:/My Project"]);
 });
 
 describe("adapter diff normalization", () => {
@@ -56,6 +88,12 @@ describe("adapter diff normalization", () => {
         patch: "@@ -1 +0,0 @@\n-gone\n",
       },
     ]);
+  });
+
+  it("omits invalid file URLs from diffs instead of storing empty filenames", () => {
+    const path = "file:///D:/repo/img%2Fignored.png";
+    expect(changeDiffs([{ path, kind: "add", diff: "+x" }], "D:/repo")).toEqual([]);
+    expect(claudeDiffs("Edit", { file_path: path, old_string: "a", new_string: "b" }, "D:/repo")).toBeNull();
   });
 
   it("relativizes Claude MultiEdit paths and sets changeKind", () => {
