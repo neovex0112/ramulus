@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+export const DESKTOP_PREFS_FILE = "shell-prefs.json";
 export const DEFAULT_RAMULUS_HOME_DIR_NAME = ".ramulus";
 export const NIGHTLY_RAMULUS_HOME_DIR_NAME = ".ramulus-nightly";
 export const DEFAULT_RAMULUS_SPACES_DIR_NAME = "Ramulus";
@@ -39,6 +40,13 @@ export function ramulusProductName(distribution: RamulusDistribution): string {
 
 export function ramulusCliName(distribution: RamulusDistribution): "ramulus" | "ramulus-nightly" {
   return distribution === "nightly" ? "ramulus-nightly" : "ramulus";
+}
+
+/** Global command only. Both distributions bundle the native binary as ramulus-computer. */
+export function ramulusComputerCliName(
+  distribution: RamulusDistribution,
+): "ramulus-computer" | "ramulus-computer-nightly" {
+  return distribution === "nightly" ? "ramulus-computer-nightly" : "ramulus-computer";
 }
 
 export function ramulusHostPort(distribution: RamulusDistribution): number {

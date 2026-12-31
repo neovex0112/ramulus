@@ -1,10 +1,11 @@
-import { createHostStore, type HostSourceSummary } from "@ramulus/client";
-import { type Agent, GitBranchListResult, type Host, type Project, type Workspace } from "@ramulus/core";
-import { createI18n } from "@ramulus/i18n";
+import { CommandOutcomeUnknownError, createHostStore, type HostSourceSummary } from "@ramulus/client";
+import { type Agent, GitBranchListResult, type Host, type Project, type Receipt, type Workspace } from "@ramulus/core";
+import { createI18n, translate } from "@ramulus/i18n";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient } from "../fixtures/index.ts";
+import { buildHostLabels } from "../host/display-names.ts";
 import { HostProvider } from "../host.tsx";
 import { I18nProvider, useT } from "../i18n.tsx";
 import { webPlatform } from "../platform.ts";
@@ -15,16 +16,14 @@ import { activeKey, createGroup } from "../state/layout.ts";
 import { createUiStore, UiContext } from "../state/ui-store.ts";
 import { OverlayLayer, OverlayProvider, useOverlays } from "../ui/overlays.tsx";
 import { createWorkbenchActions } from "./actions.tsx";
+import { DraftTargetBar, DraftTrayActions, type DraftWorktreeState } from "./DraftTargetPickers.tsx";
+import { workbenchDest } from "./index.tsx";
 import {
   buildProjectSummaries,
   buildWorkspaceTargetSections,
-  DraftTargetBar,
-  DraftTrayActions,
-  type DraftWorktreeState,
   orderProjectWorkspaces,
   pickDefaultWorkspaceForProject,
-} from "./DraftTargetPickers.tsx";
-import { workbenchDest } from "./index.tsx";
+} from "./model/draft-targets.ts";
 import { NewAgentDraft } from "./NewAgent.tsx";
 
 afterEach(() => cleanup());
@@ -333,7 +332,7 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
     const onAddWs = vi.fn();
     render(<Harness locale="zh-CN" onSelectSpy={onSelect} onAddWsSpy={onAddWs} />);
 
-    const wsBtn = screen.getByRole("button", { name: /工作区：Personal Space/ });
+    const wsBtn = screen.getByRole("button", { name: /工作区：个人空间/ });
     expect(wsBtn.querySelector(".eav")).not.toBeNull();
 
     fireEvent.click(wsBtn);
@@ -379,9 +378,62 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
     expect(screen.getByRole("button", { name: /工作区：ramulus-arm/ })).toBeTruthy();
   });
 
+  it("switches between identically named homes without duplicating the Host or changing the workspace ID", () => {
+    const onSelect = vi.fn();
+    const remoteHome = { ...SAMPLE_WORKSPACES[0]!, id: "second-home", projectId: "second", hostId: REMOTE_HOST.id };
+    const sources = [LOCAL_SOURCE, { ...REMOTE_SOURCE, alias: "Pad Linux" }];
+    render(
+      <Harness
+        locale="en"
+        projects={[...SAMPLE_PROJECTS, { ...SAMPLE_PROJECTS[0]!, id: "second" }]}
+        workspaces={[...SAMPLE_WORKSPACES, remoteHome]}
+        hostSources={sources}
+        onSelectSpy={onSelect}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Project: This Mac/ }));
+    const remote = document.querySelector<HTMLElement>('.tpk-row[data-project-id="second"]')!;
+    expect(remote.querySelector("b")?.textContent).toBe("Pad Linux");
+    expect(remote.querySelector(".is-host")).toBeNull();
+    fireEvent.click(remote);
+    expect(onSelect).toHaveBeenCalledWith("second-home");
+    expect(screen.getByRole("button", { name: /Project: Pad Linux/ })).toBeTruthy();
+    expect(document.querySelector(".nt-host")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Workspace: Personal Space/ }));
+    const list = document.querySelector<HTMLElement>(".target-picker.is-workspaces")!;
+    expect(list.querySelector('[data-project-id="second"] .tpk-group-name')?.textContent).toBe("Pad Linux");
+    expect(list.querySelector('[data-ws-id="second-home"] .is-host')).toBeNull();
+    fireEvent.change(within(list).getByRole("textbox"), { target: { value: "This Mac" } });
+    expect(list.querySelector('[data-ws-id="ws-home"]')).toBeTruthy();
+    expect(list.querySelector('[data-ws-id="second-home"]')).toBeNull();
+    fireEvent.click(list.querySelector<HTMLElement>('[data-ws-id="ws-home"]')!);
+    expect(onSelect).toHaveBeenLastCalledWith("ws-home");
+  });
+
+  it("uses the account platform before capacity arrives and ignores unrelated directory identities", () => {
+    const i18n = createI18n("en");
+    const remote = { ...REMOTE_SOURCE, publicKey: "paired", name: "Ramulus Nightly · This Computer" };
+    const rows = [LOCAL_SOURCE, remote];
+    const directory = [{ hostId: REMOTE_HOST.id, hostPublicKey: "paired", platform: "linux" }];
+    const t: ReturnType<typeof useT> = (key, values) => translate(i18n, key, values);
+    expect(buildHostLabels(rows, undefined, t, directory).personal(SAMPLE_PROJECTS[0], remote)).toBe("Linux");
+    directory[0]!.hostPublicKey = "other";
+    expect(buildHostLabels(rows, undefined, t, directory).name(remote)).toBe("Remote Host");
+  });
+
+  it("keeps a renamed personal project and home and shows the Host separately", () => {
+    const projects = [{ ...SAMPLE_PROJECTS[0]!, name: "Journal" }];
+    const workspaces = [{ ...SAMPLE_WORKSPACES[0]!, hostId: REMOTE_HOST.id, name: "Notes" }];
+    render(<Harness locale="en" projects={projects} workspaces={workspaces} />);
+    expect(screen.getByRole("button", { name: /Project: Journal/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Workspace: Notes/ })).toBeTruthy();
+    expect(document.querySelector(".nt-host")?.textContent).toBe("UserLAnd ARM64");
+  });
+
   it("hides redundant local Host badges when only a single local Host exists", () => {
     const localOnlyWorkspaces = SAMPLE_WORKSPACES.filter((w) => w.hostId === "host-local" && !w.unavailable);
     render(<Harness locale="en" workspaces={localOnlyWorkspaces} hostSources={[LOCAL_SOURCE]} />);
+    expect(screen.getByRole("button", { name: /Project: Personal/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Workspace: Personal Space/ }));
     const pop = document.querySelector<HTMLElement>(".pop.target-picker.is-workspaces");
@@ -396,7 +448,7 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
     const onCreateProj = vi.fn();
     render(<Harness locale="en" onSelectSpy={onSelect} onAddWsSpy={onAddWs} onCreateProjSpy={onCreateProj} />);
 
-    const projBtn = screen.getByRole("button", { name: /Project: Personal/ });
+    const projBtn = screen.getByRole("button", { name: /Project: This Mac/ });
     expect(projBtn.querySelector(".eav")).not.toBeNull();
 
     fireEvent.click(projBtn);
@@ -522,13 +574,15 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
 
   it("opens directly on New Worktree, preserves branch edits and lets the user return to the current workspace", () => {
     const onChangeWorktree = vi.fn();
+    const client = createFixtureClient({ script: false });
+    const host = createHostStore(client);
 
     function TrayInner() {
       const overlays = useOverlays();
       const [wt, setWt] = useState<DraftWorktreeState>({ mode: "current", branch: "", baseRef: null, carry: "none" });
       const [ui] = useState(() => createUiStore(null));
       return (
-        <ShellContext.Provider value={{ overlays, ui, host: { client: {} } } as never}>
+        <ShellContext.Provider value={{ overlays, ui, host } as never}>
           <DraftTrayActions
             workspace={SAMPLE_WORKSPACES[2]!}
             worktreeEnabled
@@ -546,7 +600,9 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
     render(
       <I18nProvider i18n={createI18n("en")}>
         <OverlayProvider>
-          <TrayInner />
+          <HostProvider store={host}>
+            <TrayInner />
+          </HostProvider>
         </OverlayProvider>
       </I18nProvider>,
     );
@@ -567,12 +623,17 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
     fireEvent.click(reopened.getByRole("button", { name: "Current workspace", pressed: false }));
     expect(wtBtn.getAttribute("aria-pressed")).toBe("false");
     expect(reopened.queryByRole("textbox")).toBeNull();
+    host.stop();
+    client.dispose();
   });
 
   const worktreeCases = [
     { baseRef: "main", scenario: "text only" },
     { baseRef: "origin/main", scenario: "attachments" },
     { baseRef: null, scenario: "retry" },
+    { baseRef: null, scenario: "lost receipt" },
+    { baseRef: null, scenario: "lost request" },
+    { baseRef: null, scenario: "auto name collision" },
   ];
   it.each(worktreeCases)(
     "sends the selected worktree base $baseRef independently of the new branch with $scenario",
@@ -585,13 +646,35 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
           defaultBranch: "main",
           local: [
             { name: current, current: true },
+            { name: "feat/check-branch" },
             { name: "main", worktreePath: "/repo" },
           ],
           remote: [{ name: "origin/main", isRemote: true }],
         }),
       );
       client.gitBranches = branches;
+      const changes = client.workspaceChanges.bind(client);
+      const readChanges = vi.spyOn(client, "workspaceChanges").mockImplementation(() => changes("w-main"));
+      const send = client.command.bind(client);
       const command = vi.spyOn(client, "command");
+      let accepted: Receipt | null = null;
+      const recover = vi.fn(async () => accepted);
+      let releaseCreation: (() => void) | undefined;
+      if (scenario === "text only") {
+        const creating = new Promise<void>((resolve) => {
+          releaseCreation = resolve;
+        });
+        command.mockImplementationOnce(async (type, input, id) => {
+          await creating;
+          return send(type, input, id);
+        });
+      } else if (scenario.startsWith("lost")) {
+        client.getReceipt = recover;
+        command.mockImplementationOnce(async (type, input, id) => {
+          if (scenario === "lost receipt") accepted = await send(type, input, id);
+          throw new CommandOutcomeUnknownError(id!, new Error("Disconnected"));
+        });
+      }
       const host = createHostStore(client);
       const ui = createUiStore(null);
       const i18n = createI18n("en");
@@ -669,10 +752,16 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
             </HostProvider>
           </I18nProvider>,
         );
+        expect(readChanges).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole("button", { name: "New Worktree" }));
         const pop = within(document.querySelector<HTMLElement>(".wt-draft-pop")!);
-        fireEvent.change(pop.getByRole("textbox", { name: "New branch name" }), { target: { value: "feat/check" } });
+        if (scenario !== "auto name collision")
+          fireEvent.change(pop.getByRole("textbox", { name: "New branch name" }), { target: { value: "feat/check" } });
         await waitFor(() => expect(branches).toHaveBeenCalledTimes(1));
+        await screen.findByRole("button", { name: "From origin/main" });
+        const copy = await pop.findByRole("button", { name: "Copy edits" });
+        expect(readChanges).toHaveBeenCalledTimes(1);
+        if (scenario === "text only") fireEvent.click(copy);
         if (baseRef) {
           fireEvent.click(pop.getByRole("button", { name: /^From / }));
           const search = await screen.findByRole("searchbox", { name: "Base branch" });
@@ -685,15 +774,41 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
         }
         fireEvent.click(pop.getByRole("button", { name: "Done" }));
         expect(command.mock.calls.some(([type]) => type === "worktree.create")).toBe(false);
-        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        const sendButton = screen.getByRole("button", { name: "Send" });
+        const tray = document.querySelector<HTMLElement>(".new-tray-row")!;
+        const trayText = tray.textContent;
+        fireEvent.click(sendButton);
+        if (releaseCreation) {
+          expect(sendButton.hasAttribute("disabled")).toBe(true);
+          expect(sendButton.getAttribute("aria-busy")).toBe("true");
+          expect(sendButton.querySelector(".send-progress")).toBeNull();
+          const status = await screen.findByText("Creating worktree…");
+          expect(status.matches('.sr-only[role="status"]')).toBe(true);
+          expect(sendButton.querySelector('.send-progress [data-ic="branch"]')).toBeTruthy();
+          expect(sendButton.hasAttribute("data-tip")).toBe(false);
+          expect(document.querySelector(".draft-wt-status, .dock .spin")).toBeNull();
+          expect(tray.textContent).toBe(trayText);
+          releaseCreation();
+        }
         await waitFor(() =>
           expect(command.mock.calls.find(([type]) => type === "worktree.create")?.[1]).toMatchObject({
             sourceWorkspaceId: "w-renderer",
             baseRef: baseRef ?? "origin/main",
-            branch: "feat/check",
+            branch:
+              scenario === "auto name collision"
+                ? expect.stringMatching(/^feat\/check-branch-[a-f0-9]{6}$/)
+                : "feat/check",
             createBranch: true,
+            carryChanges: scenario === "text only" ? "copy" : "none",
           }),
         );
+        if (scenario === "lost request") {
+          await screen.findByText(/Worktree unconfirmed/);
+          expect(sendButton.hasAttribute("aria-busy")).toBe(false);
+          expect(ui.getState().drafts[tabKey]).toBe("Check branch");
+          expect(command.mock.calls.some(([type]) => type === "agent.create")).toBe(false);
+          fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        }
         if (scenario === "retry") {
           await screen.findByText(/Not sent/);
           expect(command.mock.calls.some(([type]) => type === "agent.create")).toBe(false);
@@ -711,7 +826,13 @@ describe("DraftTargetBar & Tier-4 Target Pickers", () => {
           const group = groups[`workbench@${ws}`];
           expect(group && activeKey(group)).toMatch(/^agent:/);
         });
-        expect(command.mock.calls.filter(([type]) => type === "worktree.create")).toHaveLength(1);
+        const creates = command.mock.calls.filter(([type]) => type === "worktree.create");
+        expect(document.querySelector(".send-progress")).toBeNull();
+        expect(creates).toHaveLength(scenario === "lost request" ? 2 : 1);
+        if (scenario.startsWith("lost")) {
+          expect(recover).toHaveBeenCalledWith(creates[0]![2], undefined);
+          if (scenario === "lost request") expect(creates[1]).toEqual(creates[0]);
+        }
         const sent = command.mock.calls.find(([type]) => type === "agent.create")?.[1];
         if (refs.length) {
           const destination = upload.mock.calls.at(-1)![0];

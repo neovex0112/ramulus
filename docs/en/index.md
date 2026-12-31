@@ -12,13 +12,21 @@
 
 - [Overview](product/overview.md) — what Ramulus is for
 - [Phase 1](product/phase-1.md) — scope and milestones of the first phase
+- [AI accounts and conversation routing](product/ai-account-center.md) — select a login, review fees and configure backups
 - [Work model](product/work-model.md) — Project → Workspace → Agent
+- [Companion memory](product/companion-memory.md) — recall, updates and quiet housekeeping
+- [Threads and Worktrees](product/thread-worktree-views.md) — switch views on phones, tablets and desktops
+- [Video Studio](../site/en/guides/video-studio.md) — record a demo, edit and protect the picture, mix audio and verify a local export
+
+- [Simulator experience and management roadmap](product/mobile-devices-roadmap.md) — baseline, delivery order and verification record
 
 ## Architecture
 
 - [Layering](architecture/layering.md) — layer responsibilities and dependency direction
 - [Source organization](architecture/source-organization.md) — every app and package
 - [Clients](architecture/clients.md) — Desktop, Mobile, Web/H5 and CLI over one contract
+- [Remote access and trusted devices](architecture/remote-device-access.md) — device grants, previews, passkeys and revocation
+- [Open-source team collaboration](architecture/teams.md) — centralized team access, multi-Host collaboration and local execution · [Protocol and acceptance](architecture/team-protocol.md)
 - [Local drafts and recovery](architecture/retire-draft-sync.md) — local editing, offline delivery and upgrades
 - [Host stability, upgrades and recovery](architecture/host-continuity.md) — proposal for outage prevention, guided recovery, multi-Host handoff and safe database migrations
 - [Host execution layer and process continuity](architecture/host-execution-layer.md) — atomic IPC endpoint ownership, independent PTY Execution Holder, multi-Host/remote/multi-OS execution boundaries, and Phase 2/3 roadmap
@@ -43,6 +51,7 @@
 - [Toolchain](engineering/toolchain.md) — languages, runtimes, frameworks and pins
 - [Internationalization](engineering/i18n.md) — `@ramulus/i18n` runtime, `"system"` locale negotiation, ICU plurals, UI switchers, cross-surface boundaries, and static gates
 - [Verification](engineering/verification.md) — tests and UI verification
+- [Video Studio feasibility experiments](engineering/video-studio-research.md) — synthetic trials and limits of proposed features
 - [Releases and app updates](engineering/releases.md) — preview builds, tags, update reminders and recovery
 - [Nightly builds and updates](engineering/nightly-builds.md) — regression checks, side-by-side installation and update isolation
 - [Nightly recovery and evidence](engineering/nightly-recovery.md) — delivery checks, bounded retries and withdrawal

@@ -22,38 +22,41 @@ import type {
 } from "@ramulus/core";
 import {
   agentArchiveHasActiveWork,
-  computeHighlightRanges,
-  markFullAccessConfirmed,
+  automaticApprovalOption,
   normalizeBuiltinSkillsPolicy,
   parseHistoryQuery,
   pendingFollowUps,
   permissionModeAvailable,
-  recordPermissionChoice,
   unscopeIdentifier,
 } from "@ramulus/core";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { formatUserError } from "../errors.ts";
 import { useLocalHostControl } from "../host/use-local-host.ts";
-import { runCommand, useConversation, useHostStore, useVisibleHostTree } from "../host.tsx";
+import { runCommand, useConversation, useEnsureDeferredSnapshot, useHostStore, useVisibleHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
-import { Icon, ProviderLogo } from "../icons.tsx";
+import { Icon } from "../icons.tsx";
 import { agentCopyItems } from "../model/entity-copy.ts";
-import { permissionHostKey, rememberHostPermission } from "../model/host-permission-settings.ts";
+import { notifyPermissionChange } from "../model/host-permission-settings.ts";
 import { useHostResource } from "../model/use-host-resource.ts";
 import { useWindowForeground } from "../model/window-foreground.ts";
 import { useWorkspaceFiles, WorkspaceFileLookupContext, workspaceReferencePaths } from "../model/workspace-files.ts";
 import { createQuickEncryptedShare, isCloudShareSignedIn } from "../settings/quick-encrypted-share.ts";
+import type { ShellApi } from "../shell/api.ts";
 import { useFormTier, useShell, useStageSplitCapability, useTabHidden } from "../shell/context.ts";
 import { isTouchContextMenu, triggerHaptic } from "../shell/environment.ts";
 import { draftBlobStore } from "../state/draft-store.ts";
 import { panes } from "../state/layout.ts";
-import { answerScope, outboxStore } from "../state/outbox-store.ts";
+import { answerScope, outboxStore, useOutboxForAgent } from "../state/outbox-store.ts";
 import { primaryChord, resolveShortcutEvent } from "../state/shortcuts.ts";
 import { composerOf, newId, useUi } from "../state/ui-store.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { formDialog } from "../ui/form-dialog.tsx";
+import { LoadMoreButton } from "../ui/LoadMoreButton.tsx";
 import { foldSubmenu, type MenuItem } from "../ui/overlays.tsx";
+import { LoadingDots, SurfacePending } from "../ui/SurfacePending.tsx";
 import { useDelayedPending } from "../ui/use-delayed-pending.ts";
+import { AccountLabel } from "./AccountLabel.tsx";
 import { ActivitySlot } from "./ActivitySection.tsx";
 import {
   agentContextAndExportMenuItems,
@@ -80,16 +83,26 @@ import {
   resolveSuiteChoices,
 } from "./draft-orch-model.ts";
 import { FollowUpQueue, type QueueOptimisticLaunch } from "./FollowUpQueue.tsx";
+import { canEnableFullAutopilot, enableFullAutopilot } from "./full-autopilot.tsx";
 import { HostChip, useWorkspaceHostSource } from "./HostChip.tsx";
 import { JumpToLatest } from "./JumpToLatest.tsx";
 import { agentKey, diffKey, goalKey, graphKey, wtDiffKey } from "./keys.ts";
+import { noteLabel } from "./labels.ts";
 import {
+  type AccountSendDetails,
+  type AccountSendReview,
+  checkAccountSendReceipt,
+  pendingDelivery,
+  reviewTurnForResend,
+  submitConfirmedResend,
+  turnInputForReview,
+} from "./model/account-resend.ts";
+import {
+  accountHistoryMenuItem,
+  agentAccountMenuItem,
   buildAgentAuthMenuItems,
-  EMPTY_ACCOUNT_POOLS,
-  EMPTY_AGENT_PROFILES,
-  EMPTY_EXECUTOR_BINDINGS,
-  EMPTY_VAULT_CREDENTIALS,
   resolveAgentAuth,
+  resolveAgentAuthFromApi,
 } from "./model/agent-auth.ts";
 import { formatSnippetForPrompt } from "./model/composer-snippet.ts";
 import {
@@ -103,6 +116,7 @@ import {
   activePlanOf,
   buildEntries,
   clearFirstPrompt,
+  collapseCompletedWork,
   type Entry,
   entryKey,
   formatToolInput,
@@ -111,10 +125,12 @@ import {
   pendingQuestions,
   recordOptimisticTurnStart,
 } from "./model/entries.ts";
-import { openWorkspaceFile, openWorkspaceFileLink, toWorkspaceCandidates } from "./model/file-navigation.ts";
+import { openResolvedWorkspaceFile, openWorkspaceFileLink, toWorkspaceCandidates } from "./model/file-navigation.ts";
 import { fileMentions } from "./model/mentions.ts";
 import { sameThreadTasks, threadTasks } from "./model/native-tasks.ts";
 import { usePendingForks } from "./model/pending-forks.ts";
+import { deriveTurnBranches, getTurn1Siblings, recordTurn1Sibling } from "./model/turn-branches.ts";
+import { useConversationAccounts, useNativeSubject } from "./model/use-conversation-accounts.ts";
 import { PlanDock } from "./PlanDock.tsx";
 import { copyRichMarkdown } from "./rich-copy.ts";
 import {
@@ -125,15 +141,24 @@ import {
   ThreadView,
   type ThreadViewHandle,
   type TurnBranchInfo,
+  useReadingWork,
 } from "./Thread.tsx";
-import { ThreadLoading } from "./ThreadLoading.tsx";
+import { ThreadLoading, ThreadPanePending } from "./ThreadLoading.tsx";
 import {
   attachQuoteToTarget,
   buildQuoteSnippetMaterial,
   ThreadSelectionBar,
   type ThreadSelectionQuote,
 } from "./ThreadSelectionBar.tsx";
+import { TurnNavigator } from "./TurnNavigator.tsx";
 import { originalInput, TurnRecord } from "./TurnRecord.tsx";
+import {
+  escapeFindAttr,
+  findScrollArea,
+  firstFindRange,
+  scrollToFindMatch,
+  useThreadHighlights,
+} from "./thread-find.ts";
 import { canNestedScrollConsumeY } from "./thread-touch.ts";
 import { hasRichUserMarkdown } from "./UserMessageContent.tsx";
 import { useAuthorizedSubmission } from "./use-draft-submission.ts";
@@ -141,6 +166,7 @@ import { useObserveAgent } from "./use-observed-agents.ts";
 import { prefersReducedMotion } from "./use-smooth-stream.ts";
 import {
   type ThreadReadingAnchor,
+  threadReadingInset,
   threadScrollScale,
   useThreadArrivals,
   useThreadScroll,
@@ -155,17 +181,14 @@ interface AcceptedHandoff extends OptimisticSend {
 const EMPTY_ITEMS: Item[] = [];
 const EMPTY_TURNS: Turn[] = [];
 const EMPTY_QUESTIONS: ItemOf<"question">[] = [];
+const quietQuestionsKey = (item: ItemOf<"question">) => `thread:${item.agentId}:quiet-questions:${item.turnId}`;
 const FIND_SCOPES: readonly ConversationSearchScope[] = ["all", "messages", "tools", "errors", "reasoning"];
-const CSS_HIGHLIGHT_ALL = "ramulus-find";
-const CSS_HIGHLIGHT_ACTIVE = "ramulus-find-active";
-const MAX_HIGHLIGHT_RANGES = 1500;
 const AUTO_LOAD_EDGE_MIN_PX = 160;
 const AUTO_LOAD_EDGE_MAX_PX = 320;
 const WHEEL_LOAD_EDGE_PX = 16;
 const AUTO_LOAD_COOLDOWN_MS = 380;
 const DETACH_MIN_TRAVEL_PX = 24;
 const PREFETCH_OLDER_ROOT_MARGIN = "1800px 0px 0px";
-const PREFETCH_PINNED_IDLE_MS = 600;
 const TOUCH_PULL_LOAD_THRESHOLD_PX = 36;
 
 function computeAutoLoadEdgePx(clientHeight: number, maxTop: number): number {
@@ -174,261 +197,9 @@ function computeAutoLoadEdgePx(clientHeight: number, maxTop: number): number {
   return Math.min(viewportEdge, Math.max(48, Math.round(maxTop * 0.45)));
 }
 
-// Session registry tracking Turn-1 edit sibling groups (where no prior turn exists for `agent.fork`).
-const MAX_TURN1_SIBLING_ENTRIES = 128;
-const turn1SiblingGroups = new Map<string, string[]>();
-
-export function recordTurn1Sibling(existingAgentId: string, newAgentId: string): void {
-  const group = turn1SiblingGroups.get(existingAgentId) ?? [existingAgentId];
-  if (!group.includes(newAgentId)) group.push(newAgentId);
-  for (const id of group) {
-    turn1SiblingGroups.delete(id);
-    turn1SiblingGroups.set(id, group);
-  }
-  while (turn1SiblingGroups.size > MAX_TURN1_SIBLING_ENTRIES) {
-    const oldest = turn1SiblingGroups.keys().next().value;
-    if (oldest === undefined) break;
-    turn1SiblingGroups.delete(oldest);
-  }
-}
-
-function getTurn1Siblings(agentId: string): readonly string[] {
-  return turn1SiblingGroups.get(agentId) ?? [];
-}
-
-function isVersionBranchFork(agent: Agent): boolean {
-  return agent.forkReason === "edit_resend";
-}
-
-/**
- * Derives per-turn `< 1 / N >` sibling version switcher state strictly from Edit & Resend
- * branches (`forkReason === "edit_resend"`) plus Turn-1 sibling edits.
- * Standalone conversation forks (`forkReason === "fork"` or legacy unmarked forks) stay independent.
- */
-export function deriveTurnBranches(input: {
-  agent: Agent;
-  allAgents: readonly Agent[];
-  turns: readonly Turn[];
-  items: readonly Item[];
-  conversations?: Readonly<Record<string, { turns: readonly Turn[] } | undefined>> | undefined;
-  turn1Siblings?: readonly string[] | undefined;
-}): Map<string, TurnBranchInfo> {
-  const { agent, allAgents, turns, items, conversations, turn1Siblings } = input;
-  const result = new Map<string, TurnBranchInfo>();
-  const realTurns = [...turns].filter((tr) => tr.index > 0).sort((a, b) => a.index - b.index);
-  if (realTurns.length === 0) return result;
-
-  const visibleAgents = allAgents.filter((a) => !a.archived || a.id === agent.id);
-  const byId = new Map(visibleAgents.map((a) => [a.id, a]));
-
-  const setBranch = (turnId: string, branchIds: readonly string[]) => {
-    const unique = [...new Set(branchIds)].filter((id) => byId.has(id));
-    if (unique.length < 2) return;
-    const idx = unique.indexOf(agent.id);
-    if (idx < 0) return;
-    const existing = result.get(turnId);
-    if (existing && existing.total >= unique.length) return;
-    result.set(turnId, {
-      current: idx + 1,
-      total: unique.length,
-      prevAgentId: idx > 0 ? (unique[idx - 1] ?? null) : null,
-      nextAgentId: idx + 1 < unique.length ? (unique[idx + 1] ?? null) : null,
-      branchIds: unique,
-    });
-  };
-
-  // 1. Turn-1 sibling group (when Turn 1 was edited into a fresh sibling agent).
-  if (turn1Siblings && turn1Siblings.length >= 2 && realTurns[0]) {
-    setBranch(realTurns[0].id, turn1Siblings);
-  }
-
-  // 2. Edit version branches forked directly FROM this agent, grouped by `forkSourceTurnId`.
-  const childGroups = new Map<string, Agent[]>();
-  for (const candidate of visibleAgents) {
-    if (candidate.forkOf !== agent.id || candidate.id === agent.id) continue;
-    if (!isVersionBranchFork(candidate)) continue;
-    const key = candidate.forkSourceTurnId ?? "__head__";
-    const list = childGroups.get(key);
-    if (list) list.push(candidate);
-    else childGroups.set(key, [candidate]);
-  }
-  for (const [sourceTurnKey, children] of childGroups) {
-    children.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    let targetTurn: Turn | undefined;
-    if (sourceTurnKey === "__head__") {
-      targetTurn = realTurns.at(-1);
-    } else {
-      const srcIdx = realTurns.findIndex((tr) => tr.id === sourceTurnKey);
-      if (srcIdx >= 0) targetTurn = realTurns[srcIdx + 1] ?? realTurns[srcIdx];
-    }
-    if (targetTurn) {
-      setBranch(targetTurn.id, [agent.id, ...children.map((c) => c.id)]);
-    }
-  }
-
-  // 3. When this agent itself is an edit version branch, group with parent + siblings at the same turn.
-  if (agent.forkOf && isVersionBranchFork(agent)) {
-    const parentAgent = byId.get(agent.forkOf);
-    const samePointSiblings = visibleAgents
-      .filter(
-        (candidate) =>
-          candidate.forkOf === agent.forkOf &&
-          isVersionBranchFork(candidate) &&
-          (candidate.forkSourceTurnId ?? null) === (agent.forkSourceTurnId ?? null),
-      )
-      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    const orderedIds = [...(parentAgent ? [parentAgent.id] : []), ...samePointSiblings.map((s) => s.id)];
-    if (orderedIds.length >= 2) {
-      let targetTurn: Turn | undefined;
-      if (agent.forkMode === "context_carry") {
-        targetTurn = realTurns[0];
-      } else {
-        const marker = items.find((it): it is ItemOf<"fork_marker"> => it.kind === "fork_marker");
-        if (marker) {
-          const markerTurnIdx = realTurns.findIndex((tr) => tr.id === marker.turnId);
-          if (markerTurnIdx >= 0) {
-            targetTurn = realTurns[markerTurnIdx + 1] ?? realTurns[markerTurnIdx];
-          }
-        }
-        if (!targetTurn && agent.pendingNativeFork?.capturedTurnCount != null) {
-          targetTurn = realTurns[agent.pendingNativeFork.capturedTurnCount] ?? realTurns.at(-1);
-        }
-        if (!targetTurn && agent.forkSourceTurnId && parentAgent) {
-          const parentTurns = conversations?.[parentAgent.id]?.turns;
-          const srcTurn = parentTurns?.find((tr) => tr.id === agent.forkSourceTurnId);
-          if (srcTurn) {
-            targetTurn =
-              realTurns.find((tr) => tr.index === srcTurn.index + 1) ??
-              realTurns.find((tr) => tr.index === srcTurn.index);
-          }
-        }
-        if (!targetTurn) {
-          targetTurn = realTurns.at(-1) ?? realTurns[0];
-        }
-      }
-      if (targetTurn) {
-        setBranch(targetTurn.id, orderedIds);
-      }
-    }
-  }
-
-  return result;
-}
-
 interface FindHit {
   entryId: string;
   turnIndex: number | null;
-}
-
-interface CssHighlightRegistryLike {
-  set(name: string, highlight: unknown): void;
-  delete(name: string): boolean;
-}
-type HighlightCtor = new (...ranges: AbstractRange[]) => unknown;
-const highlightsByThread = new Map<HTMLElement, { matches: Range[]; active: Range[] }>();
-
-function escapeFindAttr(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
-  return value.replace(/["\\]/g, "\\$&");
-}
-
-function getCssHighlightApi(): { registry: CssHighlightRegistryLike; HighlightClass: HighlightCtor } | null {
-  const cssObj = (globalThis as { CSS?: { highlights?: CssHighlightRegistryLike } }).CSS;
-  const HighlightClass = (globalThis as { Highlight?: HighlightCtor }).Highlight;
-  if (!cssObj?.highlights || typeof HighlightClass !== "function") return null;
-  return { registry: cssObj.highlights, HighlightClass };
-}
-
-function firstFindRange(entry: HTMLElement, needles: readonly string[]): Range | undefined {
-  const walker = entry.ownerDocument.createTreeWalker(entry, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = node.nodeValue;
-    if (!text?.trim()) continue;
-    const match = computeHighlightRanges(text, needles, 1)[0];
-    if (!match || match[1] > text.length) continue;
-    const range = entry.ownerDocument.createRange();
-    range.setStart(node, match[0]);
-    range.setEnd(node, match[1]);
-    if (range.getBoundingClientRect?.().height > 0) return range;
-  }
-  return undefined;
-}
-
-function findScrollArea(scroller: HTMLElement) {
-  const viewport = scroller.getBoundingClientRect();
-  const findBar = scroller.parentElement?.querySelector(".conv-findbar")?.getBoundingClientRect();
-  return {
-    top: Math.max(viewport.top, findBar?.bottom ?? viewport.top),
-    bottom: viewport.bottom,
-    height: viewport.height,
-  };
-}
-
-function scrollToFindMatch(scroller: HTMLElement | null, entry: HTMLElement, needles: readonly string[]) {
-  if (!scroller) return false;
-  const match = firstFindRange(entry, needles)?.getBoundingClientRect();
-  if (!match) return false;
-  const area = findScrollArea(scroller);
-  if (area.top >= area.bottom) return false;
-  const delta = (match.top + match.bottom - area.top - area.bottom) / 2;
-  scroller.scrollTo({
-    top: scroller.scrollTop + delta / threadScrollScale(scroller, area.height),
-    behavior: "auto",
-  });
-  return true;
-}
-
-function syncCssFindHighlights(): void {
-  const api = getCssHighlightApi();
-  if (!api) return;
-  for (const scroller of [...highlightsByThread.keys()]) {
-    if (!scroller.isConnected) highlightsByThread.delete(scroller);
-  }
-  const threads = [...highlightsByThread.values()];
-  const matches = threads.flatMap((thread) => thread.matches);
-  const active = threads.flatMap((thread) => thread.active);
-  if (matches.length > 0) api.registry.set(CSS_HIGHLIGHT_ALL, new api.HighlightClass(...matches));
-  else api.registry.delete(CSS_HIGHLIGHT_ALL);
-  if (active.length > 0) api.registry.set(CSS_HIGHLIGHT_ACTIVE, new api.HighlightClass(...active));
-  else api.registry.delete(CSS_HIGHLIGHT_ACTIVE);
-}
-
-function applyCssFindHighlights(scroller: HTMLElement, needles: readonly string[], activeEntryId: string | null): void {
-  const allRanges: Range[] = [];
-  const activeRanges: Range[] = [];
-  const activeAttr = activeEntryId ? `[data-find-entry="${escapeFindAttr(activeEntryId)}"]` : null;
-  const walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
-  let total = 0;
-  while (total < MAX_HIGHLIGHT_RANGES) {
-    const node = walker.nextNode();
-    if (!node) break;
-    const text = node.nodeValue;
-    if (!text?.trim()) continue;
-    const parent = node.parentElement;
-    if (!parent) continue;
-    const owner = parent.closest<HTMLElement>("[data-find-entry]");
-    if (!owner || !scroller.contains(owner)) continue;
-    const ranges = computeHighlightRanges(text, needles, 32);
-    if (ranges.length === 0) continue;
-    const isActive = Boolean(
-      activeEntryId && (owner.dataset.findEntry === activeEntryId || (activeAttr && owner.closest(activeAttr))),
-    );
-    for (const [start, end] of ranges) {
-      if (total >= MAX_HIGHLIGHT_RANGES) break;
-      try {
-        const range = document.createRange();
-        range.setStart(node, start);
-        range.setEnd(node, end);
-        if (isActive) activeRanges.push(range);
-        else allRanges.push(range);
-        total += 1;
-      } catch {
-        // Ignore detached text nodes mid-reconcile.
-      }
-    }
-  }
-  highlightsByThread.set(scroller, { matches: allRanges, active: activeRanges });
-  syncCssFindHighlights();
 }
 
 function entryHasItemId(entry: Entry, itemId: string): boolean {
@@ -497,6 +268,7 @@ function collectLocalFindHits(
   matcher: ReturnType<typeof createLocalMatcher>,
   scope: ConversationSearchScope,
   turnIndexById: ReadonlyMap<string, number>,
+  t: ReturnType<typeof useT>,
   out: FindHit[] = [],
 ): FindHit[] {
   const { q, test } = matcher;
@@ -580,7 +352,11 @@ function collectLocalFindHits(
       }
       case "process": {
         for (const step of e.steps) {
-          if (step.k === "think") {
+          if (step.k === "prose" || step.k === "note") {
+            if (allowMsg && test(step.item, () => step.item.text)) {
+              out.push({ entryId: step.id, turnIndex: turnIndexById.get(step.item.turnId) ?? null });
+            }
+          } else if (step.k === "think") {
             if (allowThink && test(step.item, () => step.item.text)) {
               out.push({ entryId: step.id, turnIndex: turnIndexById.get(step.item.turnId) ?? null });
             }
@@ -601,7 +377,7 @@ function collectLocalFindHits(
         break;
       }
       case "note": {
-        if (allowMsg && matchesNeedle(e.item.text, q)) {
+        if (allowMsg && matchesNeedle(noteLabel(t, e.item), q)) {
           out.push({ entryId: e.id, turnIndex: turnIndexById.get(e.item.turnId) ?? null });
         }
         break;
@@ -687,6 +463,71 @@ function collectLocalFindHits(
 
 function linkedDestination(api: ReturnType<typeof useShell>) {
   return api.ui.getState().dest === "companion" ? ("companion" as const) : ("workbench" as const);
+}
+
+export function confirmAccountSend(
+  api: Pick<ShellApi, "t"> & {
+    overlays: Pick<ShellApi["overlays"], "dialog">;
+    actions: Pick<ShellApi["actions"], "newAgent">;
+  },
+  workspaceId: string,
+  destination: string,
+  billing: string,
+  { through, skipContext, files, mentions }: AccountSendDetails,
+): Promise<boolean> {
+  const { t } = api;
+  return new Promise((resolve) => {
+    api.overlays.dialog(
+      (close) => (
+        <div className="dlg-confirm-body">
+          <div className="dlg-confirm-copy">
+            <div>{t("accountAction.sendTarget", { name: destination })}</div>
+            <div>{t("accountAction.sendBilling", { billing })}</div>
+            <div>
+              {skipContext
+                ? t("accountAction.sendSkipped")
+                : through > 0
+                  ? t("accountAction.sendThrough", { through })
+                  : t("accountAction.sendEmpty")}
+            </div>
+            <div>{t("accountAction.sendContents", { files, mentions })}</div>
+          </div>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              close();
+              api.actions.newAgent(workspaceId, { blank: true });
+            }}
+          >
+            {t("accountChoice.newChat")}
+          </button>
+        </div>
+      ),
+      {
+        title: t("accountAction.sendTitle"),
+        cls: "confirm",
+        onClose: () => resolve(false),
+        foot: (close) => (
+          <>
+            <button type="button" className="btn ghost" data-dialog-autofocus onClick={close}>
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                resolve(true);
+                close();
+              }}
+            >
+              {t("accountAction.sendOnce")}
+            </button>
+          </>
+        ),
+      },
+    );
+  });
 }
 
 export const Conversation = memo(function Conversation({ agentId, paneId }: { agentId: string; paneId: string }) {
@@ -847,6 +688,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
   const [retryingConv, setRetryingConv] = useState(false);
+  const [pendingRecovery, setPendingRecovery] = useState<{ turnId: string; commandId: string } | null>(null);
   const [recoveredAuthTurns, setRecoveredAuthTurns] = useState<Set<string>>(() => new Set());
   const [findScope, setFindScope] = useState<ConversationSearchScope>("all");
   const [findIdx, setFindIdx] = useState(0);
@@ -858,11 +700,16 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   } | null>(null);
   const [findSearching, setFindSearching] = useState(false);
   const [remoteFindFailed, setRemoteFindFailed] = useState(false);
-  const [pendingJump, setPendingJump] = useState<ConversationJumpRequest | null>(null);
+  const [pendingJump, setPendingJump] = useState<
+    (Pick<ConversationJumpRequest, "turnIndex" | "itemId" | "query"> & { fromRail?: "local" | "window" }) | null
+  >(null);
   const [transientJumpEntryId, setTransientJumpEntryId] = useState<string | null>(null);
+  const [jumpDockKey, setJumpDockKey] = useState(0);
   const [loadingNewer, setLoadingNewer] = useState(false);
   const [newerError, setNewerError] = useState<string | null>(null);
-  const [returningLatest, setReturningLatest] = useState(false);
+  const [latestRequest, setLatestRequest] = useState<{ agentId: string; intent: "open" | "return" } | null>(null);
+  const returningLatest = latestRequest?.agentId === agentId;
+  const openingLatest = returningLatest && latestRequest.intent === "open" && !!conv?.hasNewer;
   const [latestError, setLatestError] = useState<string | null>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const threadRef = useRef<ThreadViewHandle>(null);
@@ -874,7 +721,6 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const autoNewerCursorRef = useRef<number | null>(null);
   const lastAutoOlderAtRef = useRef(0);
   const lastAutoNewerAtRef = useRef(0);
-  const prevPinnedForAutoRef = useRef(true);
   const aroundReqRef = useRef<{ turn: number; controller: AbortController } | null>(null);
   const [jumpRead, setJumpRead] = useState<{ turn: number; error: string | null } | null>(null);
   const lastFindTargetRef = useRef<string | null>(null);
@@ -906,6 +752,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     setReconciledTurns(new Map());
     setReconciledItems(new Map());
     setRecoveredAuthTurns(new Set());
+    setPendingRecovery(null);
     setOlderError(null);
     setFindOpen(false);
     setFindQuery("");
@@ -920,7 +767,6 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     setLoadingNewer(false);
     setNewerError(null);
     setLatestError(null);
-    setReturningLatest(false);
     autoOlderCursorRef.current = null;
     autoNewerCursorRef.current = null;
     lastAutoOlderAtRef.current = 0;
@@ -981,38 +827,80 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       const box = outboxStore.getState();
       const item = box.listForAgent(agentId).find((entry) => entry.id === itemId);
       if (!item || !liveRef.current || item.status === "sending" || item.status === "checking") return;
+      if (item.resendOf || item.accountTransferConsent) {
+        const receipt = await checkAccountSendReceipt(api.host, item, t("host.receiptNotFound"));
+        if (receipt?.status === "rejected") {
+          const code = receipt.error?.code;
+          api.overlays.toast(
+            code === "handoff_confirmation_required" || code === "account_changed"
+              ? t("accountAction.sendChanged")
+              : formatUserError(receipt.error ?? receipt.status, t),
+            { kind: "err" },
+          );
+        }
+        return;
+      }
       const scope = () => {
         const current = api.host.scopeForResource?.(agentId);
         return current ? cacheScopeKey(current) : undefined;
       };
+      // Only a fresh dispatch may bind to today's scope. An old unconfirmed
+      // item has no evidence of the original operator, even after a second check.
+      if (item.status === "unconfirmed" && !item.scopeKey) {
+        box.setMessageStatus(agentId, item.id, "unconfirmed", t("err.hostResourceMissing"));
+        return;
+      }
       const owner = item.scopeKey ?? scope();
       const available = () =>
         scope() === owner && (api.host.connectionForWorkspace?.(agentId) ?? api.host.getState().connection) === "live";
       if (!available()) return;
       const checking = item.status === "unconfirmed";
       box.setMessageStatus(agentId, item.id, checking ? "checking" : "sending", undefined, owner);
+      const current = () => box.listForAgent(agentId).find((entry) => entry.id === item.id);
+      let attempt = current();
+      if (!attempt) return;
+      const attachments = [...(item.attachments ?? []), ...(checking ? (item.uploadedAttachments ?? []) : [])];
       const input = {
         agentId,
         text: item.text,
         mentions: item.mentions,
+        ...(attachments.length ? { attachments } : {}),
         mode: item.mode ?? "queue",
       };
-      const unresolved = (error?: string) => box.setMessageStatus(agentId, item.id, "unconfirmed", error);
+      const unresolved = (error?: string) => {
+        if (current() === attempt) box.setMessageStatus(agentId, item.id, "unconfirmed", error);
+      };
       try {
         let receipt: Receipt | null;
         if (checking) {
-          receipt = (await api.host.recoverReceipt?.({ type: "agent.send", commandId: item.id, ...input })) ?? null;
+          receipt =
+            (await api.host.recoverReceipt?.(
+              { type: "agent.send", commandId: item.id, ...input },
+              undefined,
+              item.scopeKey ? (api.host.scopeForResource?.(agentId) ?? undefined) : undefined,
+            )) ?? null;
           if (!receipt) return unresolved(t("host.receiptNotFound"));
         } else {
-          const attachments: AttachmentRef[] = [...(item.attachments ?? [])];
+          const uploaded: AttachmentRef[] = [];
+          // Check every destination before looking up a file hash or sending any bytes.
+          const canUpload = () => {
+            const workspace = api.host.getState().agents.find((row) => row.id === agentId)?.workspaceId;
+            return (
+              current() === attempt &&
+              available() &&
+              workspace &&
+              item.pendingBlobs?.every((pb) => pb.workspaceId === workspace)
+            );
+          };
+          if (item.pendingBlobs?.length && !canUpload()) throw new Error(t("err.hostResourceMissing"));
           for (const pb of item.pendingBlobs ?? []) {
             const blob = await draftBlobStore.get(pb.blobKey);
-            if (!available()) throw new Error(t("err.hostResourceMissing"));
+            if (!canUpload()) throw new Error(t("err.hostResourceMissing"));
             if (!blob) throw new Error(t("composer.attach.missing"));
             let ref = pb.sha256
               ? await api.host.client.checkAttachmentByHash?.(pb.workspaceId, pb.sha256).catch(() => null)
               : null;
-            if (!available()) throw new Error(t("err.hostResourceMissing"));
+            if (!canUpload()) throw new Error(t("err.hostResourceMissing"));
             ref ??= await api.host.client.uploadAttachment?.(pb.workspaceId, {
               data: blob,
               name: pb.name,
@@ -1024,9 +912,16 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
               ...(pb.lqip != null ? { lqip: pb.lqip } : {}),
             });
             if (!ref) throw new Error(t("media.loadFailed"));
-            attachments.push(ref);
+            uploaded.push(ref);
           }
-          if (!available()) throw new Error(t("err.hostResourceMissing"));
+          if (current() !== attempt) return;
+          if (!available() || (uploaded.length && !canUpload())) throw new Error(t("err.hostResourceMissing"));
+          if (uploaded.length) {
+            const saved = box.recordUploads(attempt, uploaded);
+            if (!saved) return;
+            attempt = saved;
+            attachments.push(...uploaded);
+          }
           const result = await runCommand(
             api.host,
             "agent.send",
@@ -1040,8 +935,19 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           if (!result.receipt) throw new Error(result.error ?? t("err.generic"));
           receipt = result.receipt;
         }
+        if (current() !== attempt) return;
         if (!available() || receipt.error?.code === "outcome_unknown") return unresolved();
         if (receipt.status !== "accepted") {
+          // Recovery only looks up the attempted ID. Never turn a recovered
+          // handoff or stale resend into an ordinary queue send.
+          if (
+            checking &&
+            (receipt.error?.code === "handoff_confirmation_required" || receipt.error?.code === "account_changed")
+          ) {
+            box.remove(agentId, item.id);
+            api.overlays.toast(t("accountAction.sendChanged"), { kind: "err" });
+            return;
+          }
           box.setMessageStatus(
             agentId,
             item.id,
@@ -1055,10 +961,11 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
         for (const pb of item.pendingBlobs ?? []) void draftBlobStore.remove(pb.blobKey);
         box.remove(agentId, item.id);
       } catch (error) {
-        box.setMessageStatus(agentId, item.id, checking ? "unconfirmed" : "failed", formatUserError(error, t));
+        if (current() === attempt)
+          box.setMessageStatus(agentId, item.id, checking ? "unconfirmed" : "failed", formatUserError(error, t));
       }
     },
-    [agentId, api.host, t],
+    [agentId, api.host, api.overlays, t],
   );
 
   const latestTurn = conv?.hasNewer ? undefined : conv?.turns.at(-1);
@@ -1068,7 +975,11 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     agent?.state === "running" ||
     agent?.state === "waiting" ||
     Boolean(agent && latestTurn?.status === "running" && latestTurn.startedAt > agent.updatedAt);
-  const liveTurnId = live && hostRunning && !conv?.cached && latestTurn?.status === "running" ? latestTurn.id : null;
+  // Keep the status row in flow during a transport retry. A cached or
+  // historical window alone cannot establish a currently running turn.
+  const reconnecting = connection === "reconnecting";
+  const liveTurnId =
+    (live || reconnecting) && hostRunning && !conv?.cached && latestTurn?.status === "running" ? latestTurn.id : null;
   const agentRef = useRef(agent);
   agentRef.current = agent;
   const hostRunningRef = useRef(hostRunning);
@@ -1089,21 +1000,26 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   } = useMemo(() => {
     const cmd = submission?.command.type === "agent.send" ? submission.command : null;
     const origin = lastInFlightRef.current;
-    const submitted: OptimisticSend | null = cmd
-      ? {
-          commandId: cmd.commandId,
-          agentId,
-          text: cmd.text,
-          mentions: cmd.mentions,
-          ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
-          startedAt: submission?.sentAt ?? Date.now(),
-        }
-      : null;
+    const submitted: OptimisticSend | null =
+      cmd && (!agent?.accountTransfer || cmd.accountTransferConsent)
+        ? {
+            commandId: cmd.commandId,
+            agentId,
+            text: cmd.text,
+            mentions: cmd.mentions,
+            ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
+            startedAt: submission?.sentAt ?? Date.now(),
+          }
+        : null;
     const pending =
       handoff ??
       (firstPrompt
         ? { ...firstPrompt, baseTurnIndex: 0 }
-        : submitted && origin?.commandId === submitted.commandId && origin.baseTurnIndex !== -1
+        : submitted &&
+            origin &&
+            (origin.commandId === submitted.commandId ||
+              origin.commandId === cmd?.accountTransferConsent?.reviewCommandId) &&
+            origin.baseTurnIndex !== -1
           ? { ...submitted, turnId: null, baseTurnIndex: origin.baseTurnIndex }
           : null);
 
@@ -1233,6 +1149,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       effectiveTurnStartOverrides: nextTurnStartOverrides,
     };
   }, [
+    agent?.accountTransfer,
     agentId,
     conv,
     firstPrompt,
@@ -1304,11 +1221,34 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     previousControls.current = selected;
     return selected;
   }, [conversationHint, items]);
-  const questions = useMemo(() => pendingQuestions(controls), [controls]);
-  const composerQuestions = canQueueAnswer ? questions : EMPTY_QUESTIONS;
-  // The dock owns the whole queue. Preserve inline anchors for search, direct links and read-only views.
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
+  const composerQuestions = useMemo(
+    () => (canQueueAnswer ? pendingQuestions(controls, selectedMessageId) : EMPTY_QUESTIONS),
+    [canQueueAnswer, controls, selectedMessageId],
+  );
+  // A whole message skip also applies when it arrived from another device. Local disclosure
+  // state covers slow receipts and cached reads before the Host's update reaches this window.
+  const quietTurns = useMemo(() => {
+    const turns = new Set<string>();
+    for (const item of controls) {
+      if (item.kind === "question" && item.mode === "message" && item.skipped) turns.add(item.turnId);
+    }
+    return turns;
+  }, [controls]);
+  const queuedQuestions = useUi(
+    useShallow((s) => {
+      if (!composerQuestions.length) return EMPTY_QUESTIONS;
+      return composerQuestions.filter(
+        (q) =>
+          q.mode !== "message" ||
+          q.id === selectedMessageId ||
+          (!quietTurns.has(q.turnId) && !s.open[quietQuestionsKey(q)]),
+      );
+    }),
+  );
+  // Preserve inline anchors for search, direct links and read-only views.
   const dockedQuestions =
-    isNativeSubagentEarly || findOpen || pendingJump || transientJumpEntryId ? EMPTY_QUESTIONS : composerQuestions;
+    isNativeSubagentEarly || findOpen || pendingJump || transientJumpEntryId ? EMPTY_QUESTIONS : queuedQuestions;
 
   const entryBuildCacheRef = useRef<{
     entries: Entry[];
@@ -1327,7 +1267,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     sendingOptimistically: boolean;
   } | null>(null);
   const entryChangeHint = conversationHint;
-  const entries = useMemo(() => {
+  const timeline = useMemo(() => {
     const turns = threadConv?.turns ?? EMPTY_TURNS;
     const items = threadConv?.items ?? EMPTY_ITEMS;
     const previous = entryBuildCacheRef.current;
@@ -1399,11 +1339,28 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   ]);
   const stableNativeTasksRef = useRef<ThreadMeta["nativeTasks"]>(undefined);
   const nativeTasks = useMemo(() => {
-    const next = agent && !threadConv?.hasNewer ? threadTasks(agent, entries, live) : undefined;
+    const next = agent && !threadConv?.hasNewer ? threadTasks(agent, timeline, live) : undefined;
     if (sameThreadTasks(stableNativeTasksRef.current, next)) return stableNativeTasksRef.current;
     stableNativeTasksRef.current = next;
     return next;
-  }, [agent, entries, live, threadConv?.hasNewer]);
+  }, [agent, timeline, live, threadConv?.hasNewer]);
+  const followUps = useMemo(() => pendingFollowUps(controls), [controls]);
+  const collapseWork = useUi((s) => s.prefs.collapseCompletedWork);
+  const busyTurnId =
+    !threadConv?.hasNewer && (hostRunning || nativeTasks?.unlinked.length) ? latestTurn?.id : undefined;
+  const projected = useMemo(
+    () =>
+      collapseWork
+        ? collapseCompletedWork(timeline, {
+            busyItems: nativeTasks?.byItem,
+            busyTurnId,
+            agents: allAgents,
+            assignments,
+            followUps,
+          })
+        : timeline,
+    [collapseWork, timeline, nativeTasks, busyTurnId, allAgents, assignments, followUps],
+  );
   const activePlanCacheRef = useRef<{
     turns: readonly Turn[];
     items: readonly Item[];
@@ -1428,15 +1385,6 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     activePlanCacheRef.current = { turns, items, hasNewer, value };
     return value;
   }, [conversationHint, threadConv?.hasNewer, threadConv?.items, threadConv?.turns]);
-  const lastEntryIds = useRef<string[]>([]);
-  const entryIds = useMemo(() => {
-    const ids = lastEntryIds.current;
-    if (ids.length === entries.length && entries.every((e, i) => entryKey(e) === ids[i])) return ids;
-    lastEntryIds.current = entries.map(entryKey);
-    return lastEntryIds.current;
-  }, [entries]);
-
-  const followUps = useMemo(() => pendingFollowUps(controls), [controls]);
   const optimisticFollowUp = useMemo(() => {
     if (hostRunning && submission && submission.command.type === "agent.send" && submission.command.mode === "queue") {
       const cmd = submission.command;
@@ -1480,14 +1428,24 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     beginPrependAnchor,
   } = useThreadScroll({
     agentId,
-    ready: convReady || activeOptimistic !== null,
+    paneId,
+    ready: !openingLatest && (convReady || activeOptimistic !== null),
     isCached: Boolean(conv?.cached),
     windowTurns: threadConv?.turns,
+    onReaderIntent: transientJumpEntryId && !findOpen ? () => setTransientJumpEntryId(null) : undefined,
     pendingSend: hasNewTurnOptimistic,
     offsetForAnchor: (anchor: ThreadReadingAnchor) => threadRef.current?.offsetForAnchor(anchor),
   });
 
   const readingTail = pinned && convReady && !conv?.hasNewer;
+  const entries = useReadingWork(agentId, timeline, projected, readingTail, scrollRef);
+  const lastEntryIds = useRef<string[]>([]);
+  const entryIds = useMemo(() => {
+    const ids = lastEntryIds.current;
+    if (ids.length === entries.length && entries.every((e, i) => entryKey(e) === ids[i])) return ids;
+    lastEntryIds.current = entries.map(entryKey);
+    return lastEntryIds.current;
+  }, [entries]);
   const readingTurn = useMemo(() => {
     if (!conv || conv.status !== "ready") return undefined;
     if (readingTail) return conv.turns.at(-1);
@@ -1707,7 +1665,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     async (turnId: string) => {
       const view = api.host.getState().conversations[agentId];
       const turn = view?.turns.at(-1);
-      const input = view && originalInput(view.items, turnId);
+      const input = view && turnInputForReview(view.items, turnId);
       if (!input || turn?.id !== turnId || turn.status !== "failed") return;
       const draft = api.ui.getState().drafts[target];
       if (
@@ -1841,14 +1799,20 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   );
 
   const olderBusy = loadingOlder || Boolean(conv?.loadingOlder);
+  const newerBusy = loadingNewer || Boolean(conv?.loadingNewer);
   const showOlderLoading = useDelayedPending(olderBusy, 180);
+  const showReturningLatest = useDelayedPending(returningLatest, 180);
 
   useEffect(() => {
     const root = scrollRef.current;
     const button = olderButtonRef.current;
+    // A hidden or still-restoring virtual list can put the history button in view at scrollTop=0.
+    // Wait until the reader leaves the live tail before spending bandwidth on the preceding page.
     if (
       !root ||
       !button ||
+      pinned ||
+      !windowForeground ||
       !conv?.hasMore ||
       conv.oldestTurnIndex == null ||
       conv.cached ||
@@ -1860,32 +1824,19 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       typeof IntersectionObserver === "undefined"
     )
       return;
-    let observer: IntersectionObserver | null = null;
-    const startObserve = () => {
-      observer = new IntersectionObserver(
-        (rows) => {
-          if (!rows.some((row) => row.isIntersecting)) return;
-          api.host.prefetchOlderTurns?.(agentId);
-          observer?.disconnect();
-        },
-        { root, rootMargin: PREFETCH_OLDER_ROOT_MARGIN },
-      );
-      observer.observe(button);
-    };
-    // When already scrolling up (`!pinned`), start observing immediately; when pinned at tail,
-    // wait briefly after open so initial viewport bandwidth stays uncontested before warming page -1.
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    if (!pinned) {
-      startObserve();
-    } else {
-      idleTimer = setTimeout(() => {
-        idleTimer = null;
-        startObserve();
-      }, PREFETCH_PINNED_IDLE_MS);
-    }
+    let active = true;
+    const observer = new IntersectionObserver(
+      (rows) => {
+        if (!active || !rows.some((row) => row.isIntersecting)) return;
+        api.host.prefetchOlderTurns?.(agentId);
+        observer.disconnect();
+      },
+      { root, rootMargin: PREFETCH_OLDER_ROOT_MARGIN },
+    );
+    observer.observe(button);
     return () => {
-      if (idleTimer !== null) clearTimeout(idleTimer);
-      observer?.disconnect();
+      active = false;
+      observer.disconnect();
     };
   }, [
     agentId,
@@ -1899,6 +1850,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     olderError,
     pinned,
     scrollRef,
+    windowForeground,
   ]);
 
   const openFind = useCallback(() => {
@@ -1914,6 +1866,36 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     aroundReqRef.current = null;
     setJumpRead(null);
   }, []);
+
+  const jumpFromRail = useCallback(
+    (turnIndex: number) => {
+      cancelWindowJump();
+      const current = api.host.getState().conversations[agentId];
+      const loaded = current?.turns.some((turn) => turn.index === turnIndex);
+      setPendingJump({ turnIndex, fromRail: loaded ? "local" : "window" });
+    },
+    [agentId, api.host, cancelWindowJump],
+  );
+
+  // When the entire thread or a short last turn fits, alignment can be
+  // clamped at the bottom without a scroll event. Keep following new replies.
+  const followVisibleTail = useCallback(
+    (entry: HTMLElement) => {
+      const el = scrollRef.current;
+      if (!el || !el.clientHeight || conv?.hasNewer) return false;
+      const maxTop = el.scrollHeight - el.clientHeight;
+      if (maxTop > 0) {
+        if (pendingJump?.turnIndex !== conv?.turns.at(-1)?.index) return false;
+        const viewport = el.getBoundingClientRect();
+        const top = (entry.getBoundingClientRect().top - viewport.top) / threadScrollScale(el, viewport.height);
+        const margin = Number.parseFloat(getComputedStyle(entry).scrollMarginTop) || 0;
+        if (top - threadReadingInset(el) - margin < maxTop - el.scrollTop) return false;
+      }
+      jumpToLatest();
+      return true;
+    },
+    [conv, jumpToLatest, pendingJump, scrollRef],
+  );
 
   const readAround = useCallback(
     (turn: number, retry = false) => {
@@ -1955,25 +1937,6 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     lastFindTargetRef.current = null;
     findNavCompletedRef.current = false;
   }, [cancelWindowJump]);
-
-  // Cross-destination jumps (History / Command Palette -> open Agent tab at exact turn/item & optional query).
-  useEffect(() => {
-    const ingest = () => {
-      const req = consumeConversationJump(agentId);
-      if (!req) return;
-      detachForNavigation();
-      setPendingJump(req);
-      const q = req.query?.trim() ?? "";
-      if (q) {
-        setFindOpen(true);
-        setFindQuery(q);
-        setFindScope("all");
-        setFindIdx(0);
-      }
-    };
-    ingest();
-    return subscribeConversationJump(agentId, ingest);
-  }, [agentId, detachForNavigation]);
 
   const turnIndexById = useMemo(() => {
     const map = new Map<string, number>();
@@ -2032,7 +1995,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       }
       return [];
     }
-    return collectLocalFindHits(entries, matcher, findScope, turnIndexById);
+    return collectLocalFindHits(entries, matcher, findScope, turnIndexById, t);
   }, [
     entries,
     findOpen,
@@ -2040,6 +2003,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     matcher,
     remoteFind,
     remoteFindFailed,
+    t,
     trimmedFindQuery,
     turnIndexById,
     useRemoteFind,
@@ -2047,7 +2011,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
 
   // Execute pending cross-destination jump: load aroundTurn window if needed, then highlight and scroll precisely.
   useEffect(() => {
-    if (!pendingJump || !hasSnapshot) return;
+    if (!pendingJump || !hasSnapshot || hidden) return;
     const targetTurnIndex = pendingJump.turnIndex ?? null;
     if (targetTurnIndex != null) {
       const turnInConv = conv?.status === "ready" && conv.turns.some((turn) => turn.index === targetTurnIndex);
@@ -2080,10 +2044,20 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       detachForNavigation();
       const idToScroll = targetEntryId;
       const runScroll = () => {
-        threadRef.current?.scrollToEntry(idToScroll, { instant: true });
+        threadRef.current?.scrollToEntry(
+          idToScroll,
+          pendingJump.fromRail
+            ? { align: "start", instant: pendingJump.fromRail === "window", scrollTarget: followVisibleTail }
+            : { instant: true },
+        );
+        setPendingJump(null);
       };
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(runScroll);
-      else runScroll();
+      if (typeof requestAnimationFrame === "function") {
+        const frame = requestAnimationFrame(runScroll);
+        return () => cancelAnimationFrame(frame);
+      }
+      runScroll();
+      return;
     }
     setPendingJump(null);
   }, [
@@ -2094,7 +2068,9 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     detachForNavigation,
     entries,
     findHits,
+    followVisibleTail,
     hasSnapshot,
+    hidden,
     pendingJump,
     readAround,
   ]);
@@ -2174,7 +2150,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     findNavCompletedRef.current = true;
     detachForNavigation();
     threadRef.current?.scrollToEntry(activeFindHit.entryId, {
-      scrollToMatch: (entry) => scrollToFindMatch(scrollRef.current, entry, highlightNeedles),
+      scrollTarget: (entry) => scrollToFindMatch(scrollRef.current, entry, highlightNeedles),
     });
   }, [
     activeFindHit,
@@ -2233,7 +2209,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           detachForNavigation();
           threadRef.current?.scrollToEntry(activeFindEntryId, {
             instant: true,
-            scrollToMatch: (entry) => scrollToFindMatch(scroller, entry, highlightNeedles),
+            scrollTarget: (entry) => scrollToFindMatch(scroller, entry, highlightNeedles),
           });
         }
         wasVisible = visible();
@@ -2248,36 +2224,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     };
   }, [activeFindEntryId, detachForNavigation, findOpen, hidden, highlightNeedles, scrollRef]);
 
-  // Refresh text highlights when rows mount or text changes. Scrolling existing rows requires no text scan.
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (hidden || highlightNeedles.length === 0 || !scroller || !getCssHighlightApi()) return;
-
-    let rafId: number | null = null;
-    const syncHighlights = () => applyCssFindHighlights(scroller, highlightNeedles, activeFindEntryId);
-    const scheduleSync = () => {
-      if (rafId !== null) return;
-      if (typeof requestAnimationFrame === "function") {
-        rafId = requestAnimationFrame(() => {
-          rafId = null;
-          syncHighlights();
-        });
-      } else {
-        syncHighlights();
-      }
-    };
-
-    syncHighlights();
-    const observer = new MutationObserver(scheduleSync);
-    observer.observe(scroller, { childList: true, characterData: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      if (rafId !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(rafId);
-      }
-      if (highlightsByThread.delete(scroller)) syncCssFindHighlights();
-    };
-  }, [activeFindEntryId, hidden, highlightNeedles, scrollRef]);
+  useThreadHighlights(scrollRef, highlightNeedles, activeFindEntryId, hidden);
 
   const handleLoadNewer = useCallback(
     async (opts?: { manual?: boolean }) => {
@@ -2302,26 +2249,81 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     [agentId, api.host, returningLatest, t],
   );
 
-  const handleReturnToLatest = useCallback(async () => {
-    if (returningLatest || !api.host.returnToLatestTurns) return;
-    cancelWindowJump();
-    setReturningLatest(true);
-    setNewerError(null);
-    setLatestError(null);
-    try {
-      await api.host.returnToLatestTurns(agentId);
-      const latest = api.host.getState().conversations[agentId];
-      if (latest?.status === "ready" && !latest.hasNewer) pinToLatest();
-      else if (latest?.error) setLatestError(formatUserError(latest.error, t));
-    } catch (err) {
-      setLatestError(formatUserError(err, t));
-    } finally {
-      setReturningLatest(false);
+  const handleReturnToLatest = useCallback(
+    async (intent: "open" | "return" = "return") => {
+      if (returningLatest || !api.host.returnToLatestTurns) return;
+      cancelWindowJump();
+      setPendingJump(null);
+      setTransientJumpEntryId(null);
+      const request = { agentId, intent };
+      setLatestRequest(request);
+      setNewerError(null);
+      setLatestError(null);
+      try {
+        await api.host.returnToLatestTurns(agentId);
+        const latest = api.host.getState().conversations[agentId];
+        if (latest?.status === "ready" && !latest.hasNewer) return;
+        if (latest?.error) setLatestError(formatUserError(latest.error, t));
+      } catch (err) {
+        setLatestError(formatUserError(err, t));
+      }
+      setLatestRequest((current) => (current === request ? null : current));
+    },
+    [agentId, api.host, cancelWindowJump, returningLatest, t],
+  );
+
+  const enterAtLatest = useCallback(() => {
+    // Discard the old button's exit animation together with its scroll
+    // position, including when a cached tail replaces a history window.
+    setJumpDockKey((key) => key + 1);
+    jumpToLatest("instant");
+  }, [jumpToLatest]);
+
+  // A cached tail can arrive before the network response. Align it once,
+  // leaving later scroll gestures alone when revalidation finishes.
+  useLayoutEffect(() => {
+    if (!returningLatest || !convReady || conv?.hasNewer) return;
+    if (latestRequest.intent === "open") enterAtLatest();
+    else pinToLatest();
+    setLatestRequest(null);
+  }, [conv?.hasNewer, convReady, enterAtLatest, latestRequest, pinToLatest, returningLatest]);
+
+  // A list selection opens the latest reply before the first visible paint.
+  // A plain tab reveal has no request and preserves the reader's place.
+  const openLatest = useCallback(() => {
+    if (hidden || peekConversationJump(agentId)?.latestInPane !== paneId) return;
+    consumeConversationJump(agentId);
+    if (findOpen) closeFind();
+    else cancelWindowJump();
+    setPendingJump(null);
+    setTransientJumpEntryId(null);
+    if (api.host.getState().conversations[agentId]?.hasNewer) {
+      if (liveRef.current) void handleReturnToLatest("open");
+      return;
     }
-  }, [agentId, api.host, cancelWindowJump, pinToLatest, returningLatest, t]);
+    enterAtLatest();
+  }, [agentId, api.host, cancelWindowJump, closeFind, enterAtLatest, findOpen, handleReturnToLatest, hidden, paneId]);
+  useLayoutEffect(openLatest, [openLatest]);
+
+  // A search result takes precedence over list defaults, including on a cold mount.
   useEffect(() => {
-    if (returningLatest && convReady && !conv?.hasNewer) pinToLatest();
-  }, [conv?.hasNewer, convReady, pinToLatest, returningLatest]);
+    const ingest = () => {
+      if (peekConversationJump(agentId)?.latestInPane) return openLatest();
+      const req = consumeConversationJump(agentId);
+      if (!req) return;
+      detachForNavigation();
+      setPendingJump(req);
+      const q = req.query?.trim() ?? "";
+      if (q) {
+        setFindOpen(true);
+        setFindQuery(q);
+        setFindScope("all");
+        setFindIdx(0);
+      }
+    };
+    ingest();
+    return subscribeConversationJump(agentId, ingest);
+  }, [agentId, detachForNavigation, openLatest]);
 
   useEffect(() => {
     if (!conv?.hasMore || conv.oldestTurnIndex !== autoOlderCursorRef.current) {
@@ -2339,12 +2341,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const newestCursor = conv?.hasNewer && conv.newestTurnIndex != null ? conv.newestTurnIndex : null;
   const canAutoLoadOlder = Boolean(oldestCursor != null && !olderBusy && !olderError && api.host.loadOlderTurns);
   const canAutoLoadNewer = Boolean(
-    newestCursor != null &&
-      !loadingNewer &&
-      !conv?.loadingNewer &&
-      !returningLatest &&
-      !newerError &&
-      api.host.loadNewerTurns,
+    newestCursor != null && !newerBusy && !returningLatest && !newerError && api.host.loadNewerTurns,
   );
   const autoPagingRef = useRef({
     pinned,
@@ -2370,10 +2367,13 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   };
 
   // Trigger an adjacent page when a user explicitly detaches into the top edge or reaches the bottom of a historical window.
+  // Remounting a reader at its bookmark is not an upward gesture.
+  const prevPinnedForAutoRef = useRef(pinned);
   useEffect(() => {
     const justDetachedFromTail = prevPinnedForAutoRef.current && !pinned;
     const justReachedBottom = !prevPinnedForAutoRef.current && pinned;
     prevPinnedForAutoRef.current = pinned;
+    if (!justDetachedFromTail && !justReachedBottom) return;
     const el = scrollRef.current;
     if (!el || hidden || !live || !convReady || conv?.cached) return;
     if (
@@ -2456,17 +2456,19 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (e.ctrlKey || Math.abs(e.deltaY) <= 4 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       if (el.dataset.restoringAnchor === "true" || el.dataset.prependSettling === "true") return;
-      if (canNestedScrollConsumeY(e.target, el, e.deltaY)) return;
+      // Scroll tracking already checks nested elements. Only repeat those
+      // layout reads here when a gesture could actually request another page.
+      const { canLoadOlder, canLoadNewer } = autoPagingRef.current;
+      const older = e.deltaY < 0;
+      if (older ? !canLoadOlder : !canLoadNewer) return;
       const ch = el.clientHeight;
       if (ch <= 0) return;
-      const maxTop = Math.max(0, el.scrollHeight - ch);
-      if (e.deltaY < -4 && el.scrollTop <= WHEEL_LOAD_EDGE_PX) {
-        triggerOlder();
-      } else if (e.deltaY > 4 && maxTop - el.scrollTop <= WHEEL_LOAD_EDGE_PX) {
-        triggerNewer();
-      }
+      const distance = older ? el.scrollTop : Math.max(0, el.scrollHeight - ch) - el.scrollTop;
+      if (distance > WHEEL_LOAD_EDGE_PX || canNestedScrollConsumeY(e.target, el, e.deltaY)) return;
+      if (older) triggerOlder();
+      else triggerNewer();
     };
 
     // Touch overscroll pull-to-load at the very top of a conversation on mobile / Web H5
@@ -2485,11 +2487,12 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     };
     const onTouchStart = (e: TouchEvent) => {
       const touch = e.touches[0];
-      if (!touch || el.scrollTop > 4 || !autoPagingRef.current.canLoadOlder) {
+      if (!touch || e.touches.length !== 1 || el.scrollTop > 4 || !autoPagingRef.current.canLoadOlder) {
         pullStartY = null;
         pullStartX = null;
         pullArmed = false;
         pullReady = false;
+        resetPullVisual();
         return;
       }
       pullStartY = touch.clientY;
@@ -2532,8 +2535,8 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
         if (nextReady) triggerHaptic(api.platform, api.ui, "selection");
       }
     };
-    const onTouchEnd = () => {
-      const shouldTrigger = pullArmed && pullReady && autoPagingRef.current.canLoadOlder;
+    const onTouchEnd = (event: TouchEvent) => {
+      const shouldTrigger = event.type === "touchend" && pullArmed && pullReady && autoPagingRef.current.canLoadOlder;
       pullStartY = null;
       pullStartX = null;
       pullArmed = false;
@@ -2585,12 +2588,14 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       const sRect = scroller.getBoundingClientRect();
       const scale = threadScrollScale(scroller, sRect.height);
       const currentTop = scroller.scrollTop;
-      const tops = anchors.map((el) => (el.getBoundingClientRect().top - sRect.top) / scale + currentTop);
+      const inset = threadReadingInset(scroller);
+      const tops = anchors.map((el) => (el.getBoundingClientRect().top - sRect.top) / scale + currentTop - inset);
       const target =
         action === "prev-turn"
           ? tops.findLast((top) => top < currentTop - 16)
           : tops.find((top) => top > currentTop + 24);
       if (target === undefined) return;
+      setTransientJumpEntryId(null);
       // Stop the live follow loop before giving the browser a scroll target.
       // Otherwise the next streamed line can cancel the shortcut mid-glide.
       const top = Math.max(0, target - 12);
@@ -2617,70 +2622,228 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     );
   }, [api, paneId]);
 
-  const hostKey = wsId ? (api.host.directory?.sourceForWorkspace(wsId)?.key ?? "local") : "local";
-  const hostProfiles = useVisibleHostTree(
-    (s) => api.host.directory?.hostState?.(hostKey)?.agentProfiles ?? s.agentProfiles ?? EMPTY_AGENT_PROFILES,
+  const hostKey = wsSource?.key ?? "local";
+  const needsAccounts = Boolean(
+    wsId &&
+      !isNativeSubagentEarly &&
+      (exec?.kind === "external" || agent?.authBindingOverride || agent?.accountHistory),
   );
-  const hostCredentials = useVisibleHostTree(
-    (s) => api.host.directory?.hostState?.(hostKey)?.vaultCredentials ?? s.vaultCredentials ?? EMPTY_VAULT_CREDENTIALS,
+  const accounts = useConversationAccounts(
+    api.host,
+    wsId,
+    hostKey,
+    !hidden && needsAccounts,
+    connection,
+    (Boolean(wsSource) || (!api.host.directory && !isRemoteWs)) && (!capabilities || capabilities.includes("admin")),
   );
-  const hostBindings = useVisibleHostTree(
-    (s) => api.host.directory?.hostState?.(hostKey)?.executorBindings ?? s.executorBindings ?? EMPTY_EXECUTOR_BINDINGS,
+  const { profiles: hostProfiles, credentials, bindings, pools } = accounts;
+  const authInput = useMemo(
+    () => ({
+      agent,
+      workspace: ws,
+      exec,
+      profiles: hostProfiles,
+      credentials,
+      bindings,
+      pools,
+      hostKey,
+      canRun: canRun && accounts.status === "ready",
+      t,
+    }),
+    [agent, ws, exec, hostProfiles, credentials, bindings, pools, hostKey, canRun, accounts.status, t],
   );
-  const hostPools = useVisibleHostTree(
-    (s) => api.host.directory?.hostState?.(hostKey)?.accountPools ?? s.accountPools ?? EMPTY_ACCOUNT_POOLS,
-  );
+  const previewAuth = useMemo(() => resolveAgentAuth(authInput), [authInput]);
+  const verifyNative = agent?.accountHistory && accounts.status === "ready" ? previewAuth.nativeSelection : null;
+  const nativeSubject = useNativeSubject(accounts.scope, previewAuth.execRawId, verifyNative, previewAuth.pinnedNative);
   const convAuth = useMemo(
-    () =>
-      resolveAgentAuth({
-        agent,
-        workspace: ws,
-        exec,
-        profiles: hostProfiles,
-        credentials: hostCredentials,
-        bindings: hostBindings,
-        pools: hostPools,
-        hostKey,
-        canRun,
-        t,
-      }),
-    [agent, canRun, exec, hostBindings, hostCredentials, hostKey, hostPools, hostProfiles, t, ws],
+    () => (nativeSubject ? resolveAgentAuth({ ...authInput, nativeSubject }) : previewAuth),
+    [authInput, nativeSubject, previewAuth],
   );
+  const accountStatus = verifyNative && nativeSubject === undefined ? "loading" : accounts.status;
+  const accountMessage =
+    !needsAccounts || accountStatus === "ready"
+      ? null
+      : accountStatus === "failed"
+        ? t("accountAction.loadFailed")
+        : accountStatus === "forbidden"
+          ? t("accountAction.noAccess")
+          : accountStatus === "offline"
+            ? t("accountAction.offline")
+            : t("accountAction.loading");
   const {
     isolatedProfileName,
-    customCredential,
-    customCredentialLabel,
+    billingNotice,
     effectivePool,
-    activePoolMemberLabel,
     canSwitch: canSwitchConvAuth,
     billingUrl: authBillingUrl,
   } = convAuth;
 
+  const convAuthRef = useRef(convAuth);
+  convAuthRef.current = convAuth;
+  const supported = !needsAccounts || exec?.accountLifecycle?.reviewedBindings === true;
+  const deliveryPending = useOutboxForAgent(agentId).some(pendingDelivery);
+  const canReviewSend = Boolean(
+    agent?.accountHistory &&
+      supported &&
+      !accountMessage &&
+      !hidden &&
+      !overlayCovered &&
+      canRun &&
+      live &&
+      !agent.archived &&
+      !ws?.archived &&
+      !ws?.unavailable &&
+      !unresolvedRun,
+  );
+  // A successful switch receipt can arrive before the agent projection carries that handoff.
+  const transferCommandId = agent?.accountTransfer?.commandId;
+  const awaitingRecovery = Boolean(
+    pendingRecovery && pendingRecovery.turnId === latestTurn?.id && pendingRecovery.commandId !== transferCommandId,
+  );
+  useEffect(() => {
+    if (pendingRecovery && pendingRecovery.commandId === transferCommandId) setPendingRecovery(null);
+  }, [pendingRecovery, transferCommandId]);
+  const resendAllowed = canReviewSend && !submission && !deliveryPending && !awaitingRecovery;
+  const reviewContext = useRef({ canReviewSend, nativeSubject, agentId });
+  reviewContext.current = { canReviewSend, nativeSubject, agentId };
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const destinationCurrent = useCallback(() => {
+    const context = reviewContext.current;
+    const state = api.host.getState();
+    const current = state.agents.find((row) => row.id === agentId);
+    if (
+      !mounted.current ||
+      !context.canReviewSend ||
+      context.agentId !== agentId ||
+      !current?.accountHistory ||
+      current.archived ||
+      current.workspaceId !== wsId ||
+      (api.host.connectionForWorkspace?.(wsId) ?? state.connection) !== "live" ||
+      api.host.directory?.sourceForWorkspace(wsId)?.reference !== wsSource?.reference ||
+      state.runs.some((run) => run.agentId === agentId && run.status === "unknown" && run.releasedAt === null) ||
+      convAuthRef.current.reviewRequired ||
+      convAuthRef.current.destinationKey !== convAuth.destinationKey
+    )
+      return false;
+    const latest = resolveAgentAuthFromApi(api, current, { nativeSubject: context.nativeSubject ?? null });
+    return (
+      latest.exec?.accountLifecycle?.reviewedBindings === true &&
+      !latest.reviewRequired &&
+      latest.destinationKey === convAuth.destinationKey
+    );
+  }, [agentId, api, convAuth.destinationKey, wsId, wsSource?.reference]);
+
+  const reviewAccountSend = useMemo<AccountSendReview | undefined>(
+    () =>
+      transferCommandId
+        ? {
+            transferCommandId,
+            isCurrent: destinationCurrent,
+            confirm: (details) =>
+              confirmAccountSend(api, wsId, convAuth.sendDestination, convAuth.billingSummary, details),
+          }
+        : undefined,
+    [api, convAuth.billingSummary, convAuth.sendDestination, destinationCurrent, transferCommandId, wsId],
+  );
+  const resendPending = useRef(false);
+  const lastResent = useRef<string | null>(null);
   const resendTurn = useCallback(
     async (turnId: string) => {
-      const view = api.host.getState().conversations[agentId];
-      const input = view && originalInput(view.items, turnId);
-      if (!input) return;
-      const res = await runCommand(api.host, "agent.send", {
-        agentId,
-        text: input.text,
-        mentions: input.mentions,
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        mode: "queue",
-      });
-      if (res.error) {
-        api.overlays.toast(res.error, { kind: "err" });
-        await restoreInput(turnId);
+      if (resendPending.current || lastResent.current === turnId) return;
+      const read = () => {
+        const state = api.host.getState();
+        const current = state.agents.find((row) => row.id === agentId);
+        if (
+          !reviewContext.current.canReviewSend ||
+          api.ui.getState().submissions[target] ||
+          !current ||
+          current.workspaceId !== wsId ||
+          state.runs.some((run) => run.agentId === agentId && run.status === "unknown" && run.releasedAt === null)
+        )
+          return { status: "unconfirmed" as const };
+        return reviewTurnForResend(current, state.conversations[agentId], turnId);
+      };
+      if (!supported) {
+        api.overlays.toast(t("accountChoice.upgrade"), { kind: "info" });
         return;
       }
-      setRecoveredAuthTurns((prev) => {
-        if (!prev.has(turnId)) return prev;
-        const next = new Set(prev);
-        next.delete(turnId);
-        return next;
-      });
+      if (outboxStore.getState().listForAgent(agentId).some(pendingDelivery)) {
+        api.overlays.toast(t("accountAction.checkSend"), { kind: "info" });
+        return;
+      }
+      const check = read();
+      if (check.status !== "ready") {
+        api.overlays.toast(check.status === "review" ? t("accountAction.reviewInput") : t("recovery.stillUnknown"), {
+          kind: "info",
+        });
+        if (check.status === "review") inspectTurn(turnId, false);
+        return;
+      }
+      const auth = convAuthRef.current;
+      if (auth.reviewRequired || !destinationCurrent()) {
+        api.overlays.toast(t("accountChoice.drift"), { kind: "err" });
+        return;
+      }
+      const owner = answerScope(api.host, agentId);
+      const { input, resendOf } = check;
+      const original = JSON.stringify(check);
+      const unchanged = () =>
+        owner === answerScope(api.host, agentId) && destinationCurrent() && JSON.stringify(read()) === original;
+      resendPending.current = true;
+      try {
+        const confirmed = await api.overlays.confirm({
+          title: t("accountAction.reviewResend"),
+          body: [
+            auth.sendDestination,
+            auth.billingSummary,
+            t("accountAction.resendContents", { mentions: input.mentions.length, files: input.attachments.length }),
+            reviewAccountSend && t("accountAction.history"),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          ok: t("flow.resendLastMessage"),
+          focusCancel: true,
+        });
+        if (!confirmed) return;
+        if (!unchanged()) {
+          api.overlays.toast(t("accountAction.sendChanged"), { kind: "err" });
+          return;
+        }
+        const result = await submitConfirmedResend(
+          api.host,
+          agentId,
+          input,
+          resendOf,
+          reviewAccountSend && { ...reviewAccountSend, isCurrent: unchanged },
+        );
+        if (result === "cancelled") return;
+        if (result === "changed") {
+          api.overlays.toast(t("accountAction.sendChanged"), { kind: "err" });
+          return;
+        }
+        if (!result || result.error) {
+          api.overlays.toast(result?.error ?? t("accountAction.checkSend"), { kind: "err" });
+          return;
+        }
+        lastResent.current = turnId;
+        setRecoveredAuthTurns((prev) => {
+          if (!prev.has(turnId)) return prev;
+          const next = new Set(prev);
+          next.delete(turnId);
+          return next;
+        });
+      } finally {
+        resendPending.current = false;
+      }
     },
-    [agentId, api, restoreInput],
+    [agentId, api, destinationCurrent, inspectTurn, reviewAccountSend, supported, t, target, wsId],
   );
 
   const { checkpointsByTurn, markReverted } = useTurnCheckpoints(
@@ -2751,61 +2914,67 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     else api.ui.getState().set(() => ({ settings: "system" }));
   }, [api]);
 
-  const convAuthRef = useRef(convAuth);
-  convAuthRef.current = convAuth;
   const openConvAuthMenu = useCallback(
-    (anchor: HTMLElement, opts?: { resendTurnId?: string }) => {
+    (anchor: HTMLElement, recoveryTurnId?: string) => {
       const curAgent = agentRef.current;
       const curAuth = convAuthRef.current;
       if (!curAgent || !curAuth.execRawId) return;
-      const resendTurnId = opts?.resendTurnId;
+      if (accountMessage) {
+        api.overlays.toast(accountMessage, { kind: "info" });
+        return;
+      }
       const items = buildAgentAuthMenuItems(api, curAgent, curAuth, {
-        noAlternatesFallback: Boolean(resendTurnId),
-        forRecovery: Boolean(resendTurnId),
+        noAlternatesFallback: Boolean(recoveryTurnId),
+        forRecovery: Boolean(recoveryTurnId),
         onOpenAccounts: openAccountsSettings,
-        ...(resendTurnId
+        ...(recoveryTurnId
           ? {
-              onSwitched: () => {
-                setRecoveredAuthTurns((prev) => new Set(prev).add(resendTurnId));
-                void resendTurn(resendTurnId);
+              onSwitched: (commandId) => {
+                setPendingRecovery(commandId ? { turnId: recoveryTurnId, commandId } : null);
+                setRecoveredAuthTurns((prev) => new Set(prev).add(recoveryTurnId));
               },
             }
           : {}),
       });
-      api.overlays.menu(anchor, items, { align: "start" });
+      api.overlays.menu(anchor, items, { align: "start", cls: "wide" });
     },
-    [api, openAccountsSettings, resendTurn],
+    [api, openAccountsSettings, accountMessage],
   );
+
+  const openAccountPicker = canSwitchConvAuth && supported && live && !accountMessage ? openConvAuthMenu : undefined;
 
   const openAuthSwitcherForRetry = useCallback(
     (anchor: HTMLElement, turnId: string) => {
-      openConvAuthMenu(anchor, { resendTurnId: turnId });
+      openConvAuthMenu(anchor, turnId);
     },
     [openConvAuthMenu],
   );
 
-  const isolatedProfileId =
-    agent?.authBindingOverride?.kind === "isolated_profile" ? agent.authBindingOverride.profileId : null;
+  const isolatedProfileId = convAuth.loginProfileId;
+  const reauthAvailable =
+    !accountMessage &&
+    supported &&
+    exec?.accountLifecycle?.targetedLogin === true &&
+    !convAuth.customCredential &&
+    !convAuth.reviewRequired &&
+    (!effectivePool || Boolean(isolatedProfileId));
   const reauthAndRetry = useCallback(
     (turnId: string) => {
       const curExec = execRef.current;
-      if (!curExec) return;
+      if (!curExec || !reauthAvailable) return;
       void import("../settings/agents/AuthWizard.tsx").then((m) =>
         m.openAuthWizard(api, {
           executor: curExec,
           hostKey,
           profileId: isolatedProfileId,
-          donePrimaryLabel: t("auth.returnAndResend"),
-          onDonePrimary: () => {
-            void resendTurn(turnId);
-          },
           onSuccess: () => {
+            setPendingRecovery(null);
             setRecoveredAuthTurns((prev) => new Set(prev).add(turnId));
           },
         }),
       );
     },
-    [api, hostKey, isolatedProfileId, resendTurn, t],
+    [api, hostKey, isolatedProfileId, reauthAvailable],
   );
 
   const resetNativeSession = useCallback(async () => {
@@ -3120,11 +3289,14 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   }, [allWorkspaces]);
 
   const agentPermMode = agent?.permissionMode ?? null;
+  const canUseAutopilot = useVisibleHostTree(() =>
+    Boolean(ws && !ws.archived && !agent?.scopeFence && canEnableFullAutopilot(api.host, ws.id)),
+  );
   const execSupportsFull = exec ? permissionModeAvailable(exec.capabilities, "full") : false;
   const execSupportsAuto = exec ? permissionModeAvailable(exec.capabilities, "auto") : false;
   const upgradeApprovalTarget: "full" | "auto" | null =
-    agentPermMode && canAnswer && agentPermMode !== "full"
-      ? execSupportsFull
+    agentPermMode && canAnswer && canRun && !agent?.archived && agentPermMode !== "full"
+      ? execSupportsFull && canUseAutopilot
         ? "full"
         : agentPermMode !== "auto" && execSupportsAuto
           ? "auto"
@@ -3134,58 +3306,40 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const upgradeAndApprovePermission = useCallback(
     (item: ItemOf<"permission_request">, mode: "full" | "auto") => {
       const cur = agentRef.current;
-      if (!canAnswer || !cur) return;
+      const allowOpt = automaticApprovalOption(item.options);
+      if (!canAnswer || !cur || !allowOpt) return;
       setBusyReq((s) => new Set(s).add(item.requestId));
       void (async () => {
         try {
-          const cfg = await runCommand(api.host, "agent.configure", {
-            agentId,
-            model: cur.model,
-            effort: cur.effort,
-            permissionMode: mode,
-            ...(cur.fast !== undefined ? { fast: cur.fast } : {}),
-          });
+          const cfg =
+            mode === "full"
+              ? await enableFullAutopilot(api, cur, item)
+              : await runCommand(api.host, "agent.configure", {
+                  agentId,
+                  model: cur.model,
+                  effort: cur.effort,
+                  permissionMode: mode,
+                });
+          if (!cfg) return;
           const cfgErr = cfg.error;
           if (cfgErr) {
             setReqErr((e) => ({ ...e, [item.requestId]: cfgErr }));
             return;
           }
-          const workspaceId = unscopeIdentifier(cur.workspaceId);
-          void rememberHostPermission(
-            api,
-            t,
-            permissionHostKey(api.host, { workspaceId: cur.workspaceId }),
-            (prefs) => {
-              const next = recordPermissionChoice(prefs, {
-                mode,
-                workspaceId,
-                origin: "conversation",
-              });
-              return mode === "full" && next.fullConfirm === "once" ? markFullAccessConfirmed(next, workspaceId) : next;
-            },
-          );
-          const autoApproved = Number(cfg.receipt?.result?.autoApprovedCount ?? 0);
-          if (autoApproved <= 0) {
-            const allowOpt =
-              item.options.find((o) => o.kind === "allow_always") ??
-              item.options.find((o) => o.kind === "allow_once") ??
-              item.options[0];
-            if (allowOpt) {
-              const ans = await answerRequest(
-                api,
-                {
-                  agentId,
-                  requestId: item.requestId,
-                  answer: { kind: "permission", optionId: allowOpt.id },
-                },
-                allowOpt.label,
-              );
-              const ansErr = ans.error;
-              if (ansErr) {
-                setReqErr((e) => ({ ...e, [item.requestId]: ansErr }));
-                return;
-              }
+          const outcome = configureOutcomeFromCommand(cfg);
+          // Only Auto needs an explicit one-off answer. Never retry a Full grant the Host did not confirm.
+          if (mode === "auto" && !outcome.autoApprovedCount) {
+            const ans = await answerRequest(
+              api,
+              { agentId, requestId: item.requestId, answer: { kind: "permission", optionId: allowOpt.id } },
+              allowOpt.label,
+            );
+            const error = ans.error;
+            if (error) {
+              setReqErr((e) => ({ ...e, [item.requestId]: error }));
+              return;
             }
+            outcome.autoApprovedCount = 1;
           }
           setReqErr((e) => {
             const n = { ...e };
@@ -3193,7 +3347,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
             return n;
           });
           triggerHaptic(api.platform, api.ui, "success");
-          api.overlays.toast(t("approval.upgradeDone", { mode: t(`perm.${mode}`) }), { kind: "ok" });
+          notifyPermissionChange(api, t, mode, outcome);
         } finally {
           setBusyReq((s) => {
             const n = new Set(s);
@@ -3234,17 +3388,64 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     api.go("library");
   }, [api]);
 
-  // Stable action bundle: intentionally excludes `conv`, `open`, `reqErr`, `busyReq`, `checkingTurn`,
-  // and volatile `agent` fields so streaming deltas and state/attention flips never re-render historical entries.
+  const accountRecovery = useMemo(() => {
+    if (!latestTurn || !recoveredAuthTurns.has(latestTurn.id)) return;
+    if (awaitingRecovery) {
+      return { turnId: latestTurn.id, ready: false, description: accountMessage ?? t("accountAction.loading") };
+    }
+    const check = reviewTurnForResend(agent, conv, latestTurn.id);
+    const blocked =
+      accountMessage ??
+      (deliveryPending
+        ? t("accountAction.checkSend")
+        : !supported
+          ? t("accountChoice.upgrade")
+          : !agent?.accountHistory
+            ? t("accountAction.noHistory")
+            : convAuth.reviewRequired
+              ? t("accountChoice.drift")
+              : check.status === "unconfirmed"
+                ? t("recovery.stillUnknown")
+                : check.status === "review"
+                  ? t("accountAction.reviewInput")
+                  : null);
+    return {
+      turnId: latestTurn.id,
+      ready: !blocked && resendAllowed && !unresolvedRun,
+      description: [
+        !accountMessage && convAuth.activeLabel,
+        !accountMessage && convAuth.billingSummary,
+        agent?.accountTransfer && t("accountAction.history"),
+        blocked ?? t("accountAction.notSent"),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }, [
+    accountMessage,
+    agent,
+    conv,
+    convAuth,
+    awaitingRecovery,
+    deliveryPending,
+    latestTurn,
+    recoveredAuthTurns,
+    resendAllowed,
+    supported,
+    t,
+    unresolvedRun,
+  ]);
+  // Keep the action bundle stable while streaming deltas arrive.
   const actions: ThreadActions | null = useMemo(
     () =>
       threadAgent
         ? {
             agent: threadAgent,
+            paneId,
             knownFiles,
             workspaces: workspaceCandidates,
             openFile: (path, line, opts) => {
-              openWorkspaceFile(api, {
+              openResolvedWorkspaceFile(api, {
                 workspaceId: opts?.workspaceId ?? wsId,
                 path,
                 line,
@@ -3254,8 +3455,8 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                 paneId,
               });
             },
-            openDiff: (path, targetWsId) =>
-              api.openTab(diffKey(targetWsId ?? wsId, "unstaged", path), {
+            openDiff: (path, targetWsId, area = "unstaged") =>
+              api.openTab(diffKey(targetWsId ?? wsId, area, path), {
                 dest: linkedDestination(api),
                 beside: { paneId },
               }),
@@ -3378,15 +3579,16 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
             },
             upgradeApprovalTarget,
             upgradeAndApprovePermission,
-            focusQuestion: () => {
-              const requestId = questions[0]?.requestId;
-              if (!requestId) return;
-              api.ui.getState().set((s) => ({ open: { ...s.open, [`qdock:${target}:${requestId}`]: false } }));
+            focusQuestion: (item) => {
+              if (!canQueueAnswer || item.replyPending) return;
+              if (item.mode === "message") setSelectedMessageId(item.id);
+              api.ui.getState().set((s) => ({ open: { ...s.open, [`qdock:${target}:${item.requestId}`]: false } }));
               requestAnimationFrame(() => {
-                const dock = document.querySelector(`.dock[data-target="${CSS.escape(target)}"] .qdock`);
+                const dock = scrollRef.current?.closest(".conv")?.querySelector<HTMLElement>(".dock .qdock");
+                if (dock?.dataset.requestId !== item.requestId) return;
                 const el =
-                  dock?.querySelector<HTMLElement>('[data-qdock-focus="true"]') ??
-                  dock?.querySelector<HTMLElement>("button, input");
+                  dock.querySelector<HTMLElement>('[data-qdock-focus="true"]') ??
+                  dock.querySelector<HTMLElement>("button, input");
                 el?.focus();
               });
             },
@@ -3397,13 +3599,15 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
             openRunReview,
             checkTurn,
             restoreInput,
-            reauthAndRetry,
-            resendTurn,
+            ...(reauthAvailable && { reauthAndRetry }),
+            ...(resendAllowed && { resendTurn }),
+            accountRecovery,
             editAndResend,
             switchBranch,
             openAccountsSettings,
             openAgentsSettings,
             openSystemSettings,
+            ...(openAccountPicker && { openAccountPicker }),
             openAuthSwitcherForRetry,
             openModelPicker,
             openLibrary,
@@ -3503,11 +3707,12 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                 scrollRef.current?.closest(".conv")?.querySelector<HTMLElement>(".composer-editor, textarea")?.focus(),
               );
             },
-            onLink: (href) => {
+            onLink: (href, targetWs = wsId) => {
               openWorkspaceFileLink(api, {
                 href,
-                activeWorkspaceId: wsId,
-                activeWorkspacePath: agentIdentityWsPath,
+                activeWorkspaceId: targetWs,
+                activeWorkspacePath:
+                  targetWs === wsId ? agentIdentityWsPath : workspaceCandidates?.find((w) => w.id === targetWs)?.path,
                 paneId,
               });
             },
@@ -3648,6 +3853,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       onCompact,
       openAccountsSettings,
       openAgentsSettings,
+      openAccountPicker,
       openAuthSwitcherForRetry,
       openLibrary,
       openModelPicker,
@@ -3655,9 +3861,11 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       authBillingUrl,
       openRunReview,
       paneId,
-      questions,
       reauthAndRetry,
+      reauthAvailable,
+      accountRecovery,
       reconcileUnknown,
+      resendAllowed,
       resendTurn,
       resetNativeSession,
       restoreInput,
@@ -3691,15 +3899,35 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     [controls],
   );
   const hasPendingApproval = pendingApprovalCount > 0;
+  const eligibleApprovalCount = useMemo(
+    () =>
+      controls.filter(
+        (it) => it.kind === "permission_request" && it.status === "pending" && automaticApprovalOption(it.options),
+      ).length,
+    [controls],
+  );
   const hasPendingNativeFork = Boolean(agent?.pendingNativeFork);
   const forkingTurnId = activeFork?.fromTurnId ?? null;
-  const completedGoal =
-    agent?.nativeGoal?.status === "complete" && agent.nativeGoal.nativeId === (agent.nativeRef?.nativeId ?? null)
-      ? agent.nativeGoal
-      : null;
+  // Hand completion off to the thread only once the matching answer has a footer.
+  // A goal can finish before its reply, after a tool call, or outside the loaded window.
+  const goalReceipt = useMemo(() => {
+    const goal = agent?.nativeGoal;
+    if (goal?.status !== "complete" || goal.nativeId !== agent?.nativeRef?.nativeId) return null;
+    const id = goal.completedTurnId;
+    const turnId = id ? threadConv?.turns.findLast((turn) => turn.id === id || turn.nativeTurnId === id)?.id : null;
+    if (id && !turnId) return null;
+    const answer = entries.findLast(
+      (entry) =>
+        entry.k === "prose" &&
+        entry.foot &&
+        (id ? entry.item.turnId === turnId : !threadConv?.hasNewer && entry.foot.latest),
+    );
+    return answer ? { entryId: answer.id, goal } : null;
+  }, [agent?.nativeGoal, agent?.nativeRef?.nativeId, entries, threadConv?.hasNewer, threadConv?.turns]);
   const meta: ThreadMeta = useMemo(
     () => ({
       unresolvedTurnId: unresolvedRun?.turnId ?? null,
+      reconnecting,
       checkingTurn,
       restorableTurnId,
       recoveredAuthTurns,
@@ -3713,19 +3941,20 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       checkpointsByTurn,
       turnBranches,
       nativeTasks,
-      completedGoal,
+      goalReceipt,
     }),
     [
       activeFindEntryId,
       busyReq,
       checkingTurn,
       checkpointsByTurn,
-      completedGoal,
       findMatchEntryIds,
       forkingTurnId,
+      goalReceipt,
       hasPendingNativeFork,
       nativeTasks,
       pendingApprovalCount,
+      reconnecting,
       recoveredAuthTurns,
       reqErr,
       restorableTurnId,
@@ -3811,6 +4040,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   }, [agentId]);
   const hasActiveOrch = Boolean(agent?.suite || agent?.profile);
   const loadOrchCatalogs = Boolean(!hidden && agent?.nativeSubagent == null && (orchCatalogRequested || hasActiveOrch));
+  useEnsureDeferredSnapshot(loadOrchCatalogs, "library");
   const listSuites = hostStore.client.listSuites;
   const suitesCatalog = useHostResource<SuitePackage[]>(
     hostStore,
@@ -3840,17 +4070,30 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const libraryRef = useRef(library);
   libraryRef.current = library;
 
+  const observed =
+    latestTurn?.executor === agentExecutor && (!hostRunning || liveTurnId === latestTurn?.id)
+      ? latestTurn?.runtimeModel
+      : undefined;
   const composerCurrent = useMemo(
     () => ({
       executor: agentExecutor,
+      observed,
       model: agentModel,
       effort: agentEffort,
       perm: agentPerm,
       ...(agentFast !== undefined ? { fast: agentFast } : {}),
     }),
-    [agentEffort, agentExecutor, agentFast, agentModel, agentPerm],
+    [agentEffort, agentExecutor, agentFast, agentModel, agentPerm, observed],
   );
 
+  const transferBlocked =
+    agent?.accountTransfer &&
+    (!supported ||
+      !agent.accountHistory ||
+      !reviewAccountSend ||
+      agent.accountTransfer.toRevision === undefined ||
+      accountMessage);
+  const handoffRequired = !agent?.nativeSubagent && !accountMessage && convAuth.reviewRequired;
   const blocked = useMemo(
     () =>
       ws?.archived
@@ -3891,11 +4134,37 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
               }
             : !canRun
               ? { text: t("host.readOnly") }
-              : null,
-    [agentArchived, api, canRun, isRemoteWs, live, localCtrl.canStart, localCtrl.startNow, localCtrl.starting, t, ws],
+              : transferBlocked
+                ? {
+                    text: !supported ? t("accountChoice.upgrade") : (accountMessage ?? t("accountChoice.drift")),
+                    allowEditing: true,
+                  }
+                : handoffRequired || (accountMessage && accountStatus !== "forbidden" && accountStatus !== "offline")
+                  ? { text: accountMessage ?? t("accountChoice.drift"), allowEditing: true }
+                  : null,
+    [
+      agentArchived,
+      accountMessage,
+      accountStatus,
+      api,
+      canRun,
+      handoffRequired,
+      isRemoteWs,
+      live,
+      localCtrl.canStart,
+      localCtrl.startNow,
+      localCtrl.starting,
+      supported,
+      t,
+      transferBlocked,
+      ws,
+    ],
   );
 
   const isNativeSubagent = Boolean(agent?.nativeSubagent);
+  const parentLabel = parent
+    ? t(isNativeSubagent ? "orch.subagent.spawnedBy" : "conv.delegatedBy", { title: parent.title })
+    : undefined;
   const navSiblings = useMemo(() => {
     if (!agent) return [];
     if (isNativeSubagent) {
@@ -4260,6 +4529,10 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
         run: () => openFind(),
       };
 
+      const accountItem = msgTurnId
+        ? accountHistoryMenuItem(api, cur, convAuth, msgTurnId)
+        : agentAccountMenuItem(api, cur, convAuth, { onOpenAccounts: openAccountsSettings });
+
       const buildConversationItems = (includeFind: boolean, inSubmenu = false): MenuItem[] => [
         ...(includeFind ? [findItem] : []),
         ...(!inSubmenu ? [...agentCopyItems(api, cur), { sep: true as const }] : []),
@@ -4286,17 +4559,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                 icon: "bolt" as const,
                 submenu: () => buildQuickCommandItems(),
               },
-              ...(canSwitchConvAuth
-                ? [
-                    {
-                      label: t("newAgent.authOverride"),
-                      icon: "key" as const,
-                      r: convAuth.menuSummary,
-                      submenu: () =>
-                        buildAgentAuthMenuItems(api, cur, convAuth, { onOpenAccounts: openAccountsSettings }),
-                    },
-                  ]
-                : []),
+              ...(accountItem ? [accountItem] : []),
             ]
           : []),
         {
@@ -4420,6 +4683,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           }
         }
         items.push(
+          ...(accountItem ? [accountItem] : []),
           {
             label: t("msg.forkHere"),
             icon: "fork",
@@ -4452,7 +4716,6 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       api,
       canSplitDown,
       canSplitRight,
-      canSwitchConvAuth,
       convAuth,
       copyContextUpToTurn,
       exec,
@@ -4512,7 +4775,8 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           startedAt: sub?.sentAt ?? Date.now(),
           turnId,
           baseTurnIndex:
-            origin?.commandId === cmd.commandId
+            origin &&
+            (origin.commandId === cmd.commandId || origin.commandId === cmd.accountTransferConsent?.reviewCommandId)
               ? origin.baseTurnIndex === -1
                 ? 0
                 : origin.baseTurnIndex
@@ -4758,6 +5022,11 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
 
   const onAnswer = useCallback(
     async (item: ItemOf<"question">, answers: Record<string, string[]> | null) => {
+      if (item.mode === "message" && answers === null) {
+        // Keep only this message eligible for rollback while the skip is in flight.
+        setSelectedMessageId(item.id);
+        api.ui.getState().set((s) => ({ open: { ...s.open, [quietQuestionsKey(item)]: true } }));
+      }
       const result = await answerRequest(
         api,
         {
@@ -4767,6 +5036,12 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
         },
         api.t("question.title"),
       );
+      // The request may have been answered elsewhere. Leave history to the Host.
+      const closed = result.receipt?.error?.code === "request_closed";
+      if (item.mode === "message" && (closed || !result.error)) {
+        setSelectedMessageId((id) => (id === item.id ? null : id));
+      }
+      if (closed) return null;
       // An unconfirmed delivery closes its dock, so the error must survive unmount.
       if (result.error && (result.transportUnknown || result.receipt?.error?.code === "outcome_unknown")) {
         api.overlays.toast(result.error, { kind: "err" });
@@ -4919,16 +5194,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     [agentId, api, paneId, t],
   );
 
-  if (!hasSnapshot)
-    return (
-      <div className="conv">
-        <div className="scroll-stage" data-shell-swipe="reading">
-          <div className="scroll">
-            <div className="col">{historyRecovery ?? <ThreadLoading />}</div>
-          </div>
-        </div>
-      </div>
-    );
+  if (!hasSnapshot) return <ThreadPanePending recovery={historyRecovery} />;
 
   if (!agent && firstPrompt)
     return (
@@ -4948,24 +5214,90 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
       />
     );
 
-  const needsAttentionJump = hasPendingApproval || questions.length > 0;
+  const needsAttentionJump = hasPendingApproval || queuedQuestions.some((question) => !question.replyPending);
   // The composer also treats pending input and optimistic sends as busy.
   // Only show continuous execution cues for confirmed, connected work.
   const executing = !hidden && live && agent.state === "running" && !needsAttentionJump;
-  const jumpVisible = showJump && convReady && entries.length > 0 && !conv?.hasNewer;
+  const jumpVisible = showJump && convReady && entries.length > 0 && !conv?.hasNewer && !returningLatest;
+  const loadingThread = openingLatest || (!historyNotice && (!conv || conv.status === "loading") && !entries.length);
+  let turnNavigator = null;
+  if (convReady && connection !== "unauthorized") {
+    const scope = api.host.scopeForResource?.(agentId);
+    const navigatorKey = JSON.stringify([scope ? cacheScopeKey(scope) : host?.id, agentId]);
+    // Keep the target selected during the highlight even when scrolling is clamped at the end.
+    const jumpItem = transientJumpEntryId && conv.items.find((item) => item.id === transientJumpEntryId);
+    const navigationTurn =
+      (pendingJump?.fromRail && !jumpRead?.error ? pendingJump.turnIndex : null) ??
+      (jumpItem ? turnIndexById.get(jumpItem.turnId) : undefined) ??
+      readTurnIndex;
+    turnNavigator = (
+      <TurnNavigator
+        key={navigatorKey}
+        hidden={tier !== "wide" || hidden || findOpen || overlayCovered || openingLatest}
+        viewportRef={scrollRef}
+        agentId={agentId}
+        scope={navigatorKey}
+        conversation={conv}
+        reading={navigationTurn}
+        live={live}
+        onJump={jumpFromRail}
+      />
+    );
+  }
   const showThreadHost = !mobile && isSplitMultiHost && Boolean(wsSource);
+  const nearComposer =
+    !isNativeSubagent && Boolean(accountMessage || billingNotice || agent.accountTransfer || convAuth.reviewRequired);
+  const accountButton = accountMessage ? (
+    <button
+      type="button"
+      className="profile-warn-pill conv-auth-pill conv-account-notice"
+      disabled={accountStatus !== "failed"}
+      aria-busy={accountStatus === "loading"}
+      onClick={accounts.retry}
+    >
+      <Icon name={accountStatus === "failed" ? "reset" : "info"} cls="xs" />
+      <span aria-live="polite">
+        {[
+          accountMessage,
+          accountStatus === "offline" && !convAuth.reviewRequired && convAuth.activeLabel,
+          billingNotice,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </span>
+    </button>
+  ) : nearComposer || convAuth.hasExplicitOverride || effectivePool ? (
+    <button
+      type="button"
+      className={`profile-warn-pill conv-auth-pill${nearComposer ? " conv-account-notice" : ""}`}
+      data-testid={effectivePool ? "conv-pool-pill" : undefined}
+      aria-label={[t("conv.authSwitcherAria"), convAuth.activeLabel, billingNotice].filter(Boolean).join(" · ")}
+      title={[convAuth.activeLabel, billingNotice, t("conv.authSwitchTitle")].filter(Boolean).join(" · ")}
+      onClick={(ev) => (canSwitchConvAuth ? openConvAuthMenu(ev.currentTarget) : openAccountsSettings())}
+    >
+      <AccountLabel auth={convAuth} pending={Boolean(agent.accountTransfer)} />
+      {canSwitchConvAuth ? <Icon name="down" cls="xs" /> : null}
+    </button>
+  ) : null;
   const readNoticeClass = findOpen ? "conv-findbar-status" : "thread-cache-banner";
   const readNotice = jumpRead ? (
-    <div className={readNoticeClass} role="status">
-      {jumpRead.error ? <Icon name="info" cls="xs" /> : <span className="spin" />}
-      <span className="grow">
-        {jumpRead.error ? t("thread.loadTurnFailed", { message: jumpRead.error }) : t("conv.loading")}
-      </span>
+    <div className={readNoticeClass} role="status" aria-label={jumpRead.error ? undefined : t("conv.loading")}>
       {jumpRead.error ? (
-        <button type="button" className="btn xs ghost" disabled={!live} onClick={() => readAround(jumpRead.turn, true)}>
-          {t("common.retry")}
-        </button>
-      ) : null}
+        <>
+          <Icon name="info" cls="xs" />
+          <span className="grow">{t("thread.loadTurnFailed", { message: jumpRead.error })}</span>
+          <button
+            type="button"
+            className="btn xs ghost"
+            disabled={!live}
+            onClick={() => readAround(jumpRead.turn, true)}
+          >
+            {t("common.retry")}
+          </button>
+        </>
+      ) : (
+        <span className="spin" aria-hidden="true" />
+      )}
     </div>
   ) : conv?.status === "ready" && conv.error && !latestError ? (
     <div className={readNoticeClass} role="status">
@@ -5024,10 +5356,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
               {trimmedFindQuery ? (
                 <span className="conv-findbar-count num" aria-live="polite">
                   {findSearching ? (
-                    <>
-                      <span className="spin" />
-                      <span>{t("chat.findSearching")}</span>
-                    </>
+                    <SurfacePending variant="inline" labelKey="chat.findSearching" />
                   ) : findHits.length > 0 ? (
                     t("chat.findMatches", { current: safeFindIdx + 1, total: findHits.length })
                   ) : (
@@ -5089,6 +5418,96 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
         ) : (
           readNotice
         )}
+        {attentionWorkers.length > 0
+          ? (() => {
+              const safeIdx =
+                ((workerCursor % attentionWorkers.length) + attentionWorkers.length) % attentionWorkers.length;
+              const activeWorker = attentionWorkers[safeIdx];
+              if (!activeWorker) return null;
+              const activeAssignmentId = activeWorker.assignmentId;
+              const activeWorkerAgentId = activeWorker.agentId;
+              const gateBusy = Boolean(activeAssignmentId && approvingGateId === activeAssignmentId);
+              return (
+                <div className={`conv-worker-strip${mobile ? " is-mobile" : ""}`} role="status" aria-live="polite">
+                  <span className="conv-worker-strip-dot" aria-hidden="true" />
+                  <span className="conv-worker-strip-copy ell">
+                    <strong>{t("orch.inline.workerNeedsAttention", { count: attentionWorkers.length })}</strong>
+                    <span>
+                      {" "}
+                      · {activeWorker.title}: {activeWorker.summary}
+                    </span>
+                  </span>
+                  <div className="conv-worker-strip-acts">
+                    {attentionWorkers.length > 1 ? (
+                      <span className="conv-worker-strip-cycle">
+                        <button
+                          type="button"
+                          className="conv-stepper-btn"
+                          aria-label={t("orch.inline.prevWorker")}
+                          onClick={() =>
+                            setWorkerCursor((c) => (c - 1 + attentionWorkers.length) % attentionWorkers.length)
+                          }
+                        >
+                          <Icon name="back" cls="xs" />
+                        </button>
+                        <span className="conv-stepper-pos num">
+                          {safeIdx + 1}/{attentionWorkers.length}
+                        </span>
+                        <button
+                          type="button"
+                          className="conv-stepper-btn"
+                          aria-label={t("orch.inline.nextWorker")}
+                          onClick={() => setWorkerCursor((c) => (c + 1) % attentionWorkers.length)}
+                        >
+                          <Icon name="fwd" cls="xs" />
+                        </button>
+                      </span>
+                    ) : null}
+                    {activeWorker.isGate && activeAssignmentId ? (
+                      <button
+                        type="button"
+                        className="btn xs primary"
+                        disabled={gateBusy || !live}
+                        aria-busy={gateBusy || undefined}
+                        onClick={() => {
+                          if (gateBusy) return;
+                          setApprovingGateId(activeAssignmentId);
+                          void runCommand(api.host, "assignment.approve", {
+                            assignmentId: activeAssignmentId,
+                          })
+                            .then((r) => {
+                              if (r.error) api.overlays.toast(r.error, { kind: "err" });
+                              else api.overlays.toast(t("orch.gateApproved"), { kind: "ok" });
+                            })
+                            .finally(() => {
+                              setApprovingGateId((cur) => (cur === activeAssignmentId ? null : cur));
+                            });
+                        }}
+                      >
+                        {gateBusy ? <span className="spin" /> : <Icon name="check" cls="xs" />}
+                        <span>{t("orch.approveGate")}</span>
+                      </button>
+                    ) : null}
+                    {activeWorkerAgentId ? (
+                      <button
+                        type="button"
+                        className="btn xs"
+                        onClick={() =>
+                          api.openTab(agentKey(activeWorkerAgentId), {
+                            dest: linkedDestination(api),
+                            ...(mobile ? {} : { beside: { paneId, force: true } }),
+                          })
+                        }
+                      >
+                        <span>{t(mobile ? "orch.openAgent" : "orch.inline.openBeside")}</span>
+                        <Icon name="arrowR" cls="xs" />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })()
+          : null}
         <div
           className="scroll"
           ref={scrollRef}
@@ -5100,14 +5519,12 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
             ref={colRef}
             data-ready={convReady ? "true" : undefined}
             data-reveal={revealFromLoad ? "fade" : undefined}
-            data-loading={
-              !historyNotice && (!conv || conv.status === "loading") && !entries.length ? "true" : undefined
-            }
+            data-loading={loadingThread ? "true" : undefined}
             data-empty-conv={
               !historyNotice && conv && conv.status !== "loading" && !entries.length ? "true" : undefined
             }
           >
-            {conv?.hasMore && convReady ? (
+            {conv?.hasMore && convReady && !openingLatest ? (
               <div
                 ref={olderBarRef}
                 className="thread-older-bar"
@@ -5139,20 +5556,12 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                       className="thread-older-pill"
                       disabled={olderBusy || !live}
                       aria-busy={olderBusy || undefined}
+                      aria-label={showOlderLoading ? t("thread.loadingOlder") : undefined}
                       onClick={() => void loadOlder({ manual: true })}
                     >
-                      {showOlderLoading ? (
-                        <span className="thread-older-dots" aria-hidden="true">
-                          <span />
-                          <span />
-                          <span />
-                        </span>
-                      ) : (
-                        <Icon name="arrowUp" cls="xs" />
-                      )}
-                      <span className="thread-older-label">
-                        {showOlderLoading ? t("thread.loadingOlder") : t("thread.loadOlder")}
-                      </span>
+                      <Icon name="arrowUp" cls="xs" />
+                      <span className="thread-older-label">{t("thread.loadOlder")}</span>
+                      {showOlderLoading ? <LoadingDots className="thread-older-dots" /> : null}
                     </button>
                   </div>
                 )}
@@ -5167,111 +5576,21 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                 </div>
               </div>
             ) : null}
-            {attentionWorkers.length > 0
-              ? (() => {
-                  const safeIdx =
-                    ((workerCursor % attentionWorkers.length) + attentionWorkers.length) % attentionWorkers.length;
-                  const activeWorker = attentionWorkers[safeIdx];
-                  if (!activeWorker) return null;
-                  const activeAssignmentId = activeWorker.assignmentId;
-                  const activeWorkerAgentId = activeWorker.agentId;
-                  const gateBusy = Boolean(activeAssignmentId && approvingGateId === activeAssignmentId);
-                  return (
-                    <div className={`conv-worker-strip${mobile ? " is-mobile" : ""}`} role="status" aria-live="polite">
-                      <span className="conv-worker-strip-dot" aria-hidden="true" />
-                      <span className="conv-worker-strip-copy ell">
-                        <strong>{t("orch.inline.workerNeedsAttention", { count: attentionWorkers.length })}</strong>
-                        <span>
-                          {" "}
-                          · {activeWorker.title}: {activeWorker.summary}
-                        </span>
-                      </span>
-                      <div className="conv-worker-strip-acts">
-                        {attentionWorkers.length > 1 ? (
-                          <span className="conv-worker-strip-cycle">
-                            <button
-                              type="button"
-                              className="conv-stepper-btn"
-                              aria-label={t("orch.inline.prevWorker")}
-                              onClick={() =>
-                                setWorkerCursor((c) => (c - 1 + attentionWorkers.length) % attentionWorkers.length)
-                              }
-                            >
-                              <Icon name="back" cls="xs" />
-                            </button>
-                            <span className="conv-stepper-pos num">
-                              {safeIdx + 1}/{attentionWorkers.length}
-                            </span>
-                            <button
-                              type="button"
-                              className="conv-stepper-btn"
-                              aria-label={t("orch.inline.nextWorker")}
-                              onClick={() => setWorkerCursor((c) => (c + 1) % attentionWorkers.length)}
-                            >
-                              <Icon name="fwd" cls="xs" />
-                            </button>
-                          </span>
-                        ) : null}
-                        {activeWorker.isGate && activeAssignmentId ? (
-                          <button
-                            type="button"
-                            className="btn xs primary"
-                            disabled={gateBusy || !live}
-                            aria-busy={gateBusy || undefined}
-                            onClick={() => {
-                              if (gateBusy) return;
-                              setApprovingGateId(activeAssignmentId);
-                              void runCommand(api.host, "assignment.approve", {
-                                assignmentId: activeAssignmentId,
-                              })
-                                .then((r) => {
-                                  if (r.error) api.overlays.toast(r.error, { kind: "err" });
-                                  else api.overlays.toast(t("orch.gateApproved"), { kind: "ok" });
-                                })
-                                .finally(() => {
-                                  setApprovingGateId((cur) => (cur === activeAssignmentId ? null : cur));
-                                });
-                            }}
-                          >
-                            {gateBusy ? <span className="spin" /> : <Icon name="check" cls="xs" />}
-                            <span>{t("orch.approveGate")}</span>
-                          </button>
-                        ) : null}
-                        {activeWorkerAgentId ? (
-                          <button
-                            type="button"
-                            className="btn xs"
-                            onClick={() =>
-                              api.openTab(agentKey(activeWorkerAgentId), {
-                                dest: linkedDestination(api),
-                                ...(mobile ? {} : { beside: { paneId, force: true } }),
-                              })
-                            }
-                          >
-                            <span>{t(mobile ? "orch.openAgent" : "orch.inline.openBeside")}</span>
-                            <Icon name="arrowR" cls="xs" />
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })()
-              : null}
             {showThreadHost ||
             parent ||
             isNativeSubagent ||
             navSiblingIdx >= 0 ||
             forkSrc ||
             transfers.length > 0 ||
-            isolatedProfileName ||
-            customCredentialLabel ||
-            effectivePool ? (
-              <div className="conv-lineage">
+            (!nearComposer && accountButton) ? (
+              <div className="conv-lineage" data-native-subagent={isNativeSubagent || undefined}>
                 {showThreadHost ? <HostChip source={wsSource} fallbackName={ws?.hostId} showLocal compact /> : null}
                 {parent ? (
                   <button
                     type="button"
                     className="pill conv-lineage-chip"
+                    aria-label={isNativeSubagent ? parentLabel : undefined}
+                    data-tip={isNativeSubagent ? parentLabel : undefined}
                     onClick={() =>
                       api.openTab(agentKey(parent.id), {
                         dest: linkedDestination(api),
@@ -5280,15 +5599,20 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                     }
                   >
                     <Icon name={isNativeSubagent ? "child" : "tree"} cls="xs" />
-                    <span>
-                      {t(isNativeSubagent ? "orch.subagent.spawnedBy" : "conv.delegatedBy", { title: parent.title })}
-                    </span>
+                    {isNativeSubagent ? (
+                      <span className="conv-lineage-short" aria-hidden="true">
+                        {parent.title}
+                      </span>
+                    ) : null}
+                    <span>{parentLabel}</span>
                   </button>
                 ) : null}
                 {isNativeSubagent &&
                 agent.nativeSubagent?.role &&
                 agent.nativeSubagent.role.trim().toLowerCase() !== agent.title.trim().toLowerCase() ? (
-                  <span className="pill conv-lineage-meta mono">{agent.nativeSubagent.role}</span>
+                  <span className="pill conv-lineage-meta mono" data-tip={agent.nativeSubagent.role}>
+                    <span>{agent.nativeSubagent.role}</span>
+                  </span>
                 ) : null}
                 {isNativeSubagent && agent.nativeSubagent?.background ? (
                   <span className="pill conv-lineage-meta">
@@ -5386,54 +5710,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                     </button>
                   );
                 })}
-                {isolatedProfileName ? (
-                  <button
-                    type="button"
-                    className="profile-warn-pill conv-auth-pill"
-                    aria-label={t("conv.authSwitcherAria")}
-                    title={t("conv.authSwitchTitle")}
-                    onClick={(ev) => (canSwitchConvAuth ? openConvAuthMenu(ev.currentTarget) : openAccountsSettings())}
-                  >
-                    <Icon name="shield" cls="xs" />
-                    <span>{t("flow.isolatedBadge", { name: isolatedProfileName })}</span>
-                    {canSwitchConvAuth ? <Icon name="down" cls="xs" /> : null}
-                  </button>
-                ) : customCredentialLabel ? (
-                  <button
-                    type="button"
-                    className="profile-warn-pill conv-auth-pill"
-                    aria-label={t("conv.authSwitcherAria")}
-                    title={t("conv.authSwitchTitle")}
-                    onClick={(ev) => (canSwitchConvAuth ? openConvAuthMenu(ev.currentTarget) : openAccountsSettings())}
-                  >
-                    {customCredential ? (
-                      <span className="conv-auth-logo">
-                        <ProviderLogo provider={customCredential.provider} kind={customCredential.kind} />
-                      </span>
-                    ) : (
-                      <Icon name="key" cls="xs" />
-                    )}
-                    <span>{customCredentialLabel}</span>
-                    {canSwitchConvAuth ? <Icon name="down" cls="xs" /> : null}
-                  </button>
-                ) : effectivePool ? (
-                  <button
-                    type="button"
-                    className="profile-warn-pill conv-auth-pill"
-                    data-testid="conv-pool-pill"
-                    aria-label={t("conv.authSwitcherAria")}
-                    title={t("conv.authSwitchTitle")}
-                    onClick={(ev) => (canSwitchConvAuth ? openConvAuthMenu(ev.currentTarget) : openAccountsSettings())}
-                  >
-                    <Icon name="bolt" cls="xs" />
-                    <span>
-                      {activePoolMemberLabel
-                        ? t("conv.poolBadge", { member: activePoolMemberLabel, pool: effectivePool.name })
-                        : t("conv.poolBadgeUnleased", { pool: effectivePool.name })}
-                    </span>
-                    {canSwitchConvAuth ? <Icon name="down" cls="xs" /> : null}
-                  </button>
-                ) : null}
+                {!nearComposer && accountButton}
               </div>
             ) : null}
             {nativeTasks?.unlinked.length ? (
@@ -5445,7 +5722,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                 </span>
               </div>
             ) : null}
-            {!historyNotice && (!conv || conv.status === "loading") && !entries.length ? (
+            {loadingThread ? (
               <ThreadLoading />
             ) : !historyNotice && !entries.length ? (
               <EmptyState
@@ -5476,7 +5753,8 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
             {historyRecovery}
           </div>
         </div>
-        {conv?.hasNewer && convReady ? (
+        {turnNavigator}
+        {conv?.hasNewer && convReady && !openingLatest ? (
           <div className="conv-history-bar" role="status">
             <div className="conv-history-pill">
               <Icon name="history" cls="xs" />
@@ -5500,26 +5778,24 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
               ) : null}
               <div className="conv-history-acts">
                 {api.host.loadNewerTurns ? (
-                  <button
-                    type="button"
-                    className="btn xs ghost"
-                    disabled={loadingNewer || Boolean(conv.loadingNewer) || returningLatest || !live}
-                    aria-busy={loadingNewer || conv.loadingNewer || undefined}
+                  <LoadMoreButton
+                    className="xs ghost"
+                    pending={newerBusy}
+                    disabled={returningLatest || !live}
+                    label={newerError ? t("common.retry") : t("chat.loadNewer")}
                     onClick={() => void handleLoadNewer({ manual: true })}
-                  >
-                    {loadingNewer || conv.loadingNewer ? <span className="spin" /> : null}
-                    <span>{newerError ? t("common.retry") : t("chat.loadNewer")}</span>
-                  </button>
+                  />
                 ) : null}
                 {api.host.returnToLatestTurns ? (
                   <button
                     type="button"
                     className="btn xs primary"
                     disabled={returningLatest || !live}
+                    aria-busy={returningLatest || undefined}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => void handleReturnToLatest()}
                   >
-                    {returningLatest ? <span className="spin" /> : <Icon name="down" cls="xs" />}
+                    {showReturningLatest ? <span className="spin" aria-hidden="true" /> : <Icon name="down" cls="xs" />}
                     <span>{latestError ? t("common.retry") : t("chat.returnToLatest")}</span>
                   </button>
                 ) : null}
@@ -5553,12 +5829,15 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           </div>
         ) : null}
         <JumpToLatest
-          key={agentId}
+          key={`${agentId}:${jumpDockKey}`}
           visible={jumpVisible}
           unseen={unseenReplies}
           executing={executing}
           attention={needsAttentionJump}
-          onJump={jumpToLatest}
+          onJump={() => {
+            setTransientJumpEntryId(null);
+            jumpToLatest();
+          }}
         />
         <ThreadSelectionBar
           containerRef={stageRef}
@@ -5653,8 +5932,13 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           builtinSkills={composerBuiltinSkills}
           contextUsage={agent.lastContextUsage ?? null}
           isolatedProfileName={isolatedProfileName}
+          accountNotice={nearComposer && accountButton}
+          accountProfile={hostProfiles.find((p) => p.id === isolatedProfileId)}
+          independentCredential={accountStatus === "ready" && convAuth.independentCredential}
           onCompact={onCompact}
           nativeGoal={agent.nativeGoal ?? null}
+          agentState={agent.state}
+          goalInThread={goalReceipt !== null}
           nativeId={agent.nativeRef?.nativeId ?? null}
           onReview={onReview}
           onFork={onFork}
@@ -5665,13 +5949,15 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
           usage={agent.usage ?? null}
           historyPrompts={historyPrompts}
           questions={composerQuestions}
-          pendingApprovals={pendingApprovalCount}
+          queuedQuestions={queuedQuestions}
+          pendingApprovals={eligibleApprovalCount}
           followUps={followUpsNode}
           plan={activePlan}
           onRetryOutbox={onRetryOutbox}
           autoResumeBar={autoResumeBar}
           blocked={blocked}
           prepareSend={prepareSend}
+          reviewAccountSend={reviewAccountSend}
           onSent={onSent}
           {...(canStop && { onStop: stop })}
           onConfigure={onConfigure}

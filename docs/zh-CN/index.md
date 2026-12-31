@@ -12,13 +12,21 @@
 
 - [概览](product/overview.md) — Ramulus 的用途
 - [第一阶段](product/phase-1.md) — 第一阶段的范围与里程碑
+- [AI 账号与对话选用](product/ai-account-center.md) — 选择登录、核对费用与配置备用
 - [工作模型](product/work-model.md) — Project → Workspace → Agent
+- [Companion 记忆](product/companion-memory.md) — 回忆、更新与静默整理
+- [对话与工作树视图](product/thread-worktree-views.md) — 手机、平板和电脑的视图切换与首次使用
+- [视频工作室](../site/zh-CN/guides/video-studio.md) — 录制演示、剪辑与保护画面、混音和核验本地成片
+
+- [模拟器体验与管理推进清单](product/mobile-devices-roadmap.md) — 当前基线、开发顺序与验收记录
 
 ## 架构
 
 - [分层](architecture/layering.md) — 各层职责与依赖方向
 - [源码组织](architecture/source-organization.md) — 所有应用和包
 - [客户端](architecture/clients.md) — 基于同一契约的 Desktop、Mobile、Web/H5 和 CLI
+- [远程设备权限与受信设备模式](architecture/remote-device-access.md) — 设备权限设置、操作预览、通行密钥与撤销
+- [开源版团队协作技术方案](architecture/teams.md) — 团队统一授权、多 Host 协作与本机执行 · [协议与验收](architecture/team-protocol.md)
 - [本机草稿与恢复](architecture/retire-draft-sync.md) — 本机编辑、离线投递与升级
 - [Host 稳定性、升级与恢复设计](architecture/host-continuity.md) — 减少失联、引导恢复、多 Host 连接切换与数据库安全迁移提案
 - [Host 执行层与进程连续性架构](architecture/host-execution-layer.md) — 原子 IPC 端点所有权、独立 PTY Execution Holder、多 Host/远端/多系统边界及后续路线图
@@ -43,6 +51,7 @@
 - [工具链](engineering/toolchain.md) — 语言、运行时、框架与版本锁定
 - [国际化架构](engineering/i18n.md) — `@ramulus/i18n` 运行时、`"system"` 语种协商、ICU 复数、语言切换器、跨端边界与静态门禁
 - [验证](engineering/verification.md) — 测试与 UI 验证
+- [视频工作室可行性实验](engineering/video-studio-research.md) — 候选功能的合成样本实验与适用边界
 - [发版与应用更新](engineering/releases.md) — 试打包、标签发布、更新提醒和故障恢复
 - [Nightly 构建与更新](engineering/nightly-builds.md) — 回归检查、并行安装与更新隔离
 - [Nightly 恢复与取证](engineering/nightly-recovery.md) — 分发检查、有限重试与撤回

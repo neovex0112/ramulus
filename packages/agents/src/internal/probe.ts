@@ -11,6 +11,7 @@ import {
 import { inspectBinaryProvenanceAndVersion, inspectNativeEnvironment } from "../software/provenance.ts";
 import type { AdapterOptions } from "../types.ts";
 import { AgentError, errorMessage } from "./errors.ts";
+import { IsolationError } from "./isolation-links.ts";
 import { redact } from "./json.ts";
 import { resolveAgentLaunch, runCommand } from "./process.ts";
 
@@ -40,6 +41,8 @@ export interface ProbeSpec extends AdapterOptions {
   login?: (binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<LoginState | ProbeLoginReport>;
   /** Explicit version override (skips `<binary> --version`, e.g. for `npx`/`uvx` wrappers). */
   staticVersion?: string | null;
+  /** Inventory may use installed metadata but must not start the CLI just for its version. */
+  skipVersionCommand?: boolean;
   /** Defer an expensive second cold start if the protocol reports the installed CLI version. */
   preferHandshakeVersion?: boolean;
   versionTimeoutMs?: number;
@@ -165,7 +168,7 @@ export async function probeCli(spec: ProbeSpec): Promise<Readiness> {
     spec.staticVersion !== undefined
       ? spec.staticVersion
       : (metadataVersion ?? (launch.source === "managed" && launch.version ? launch.version : null));
-  const needsVersionExec = spec.staticVersion === undefined && !knownVersion;
+  const needsVersionExec = !spec.skipVersionCommand && spec.staticVersion === undefined && !knownVersion;
 
   const versionTimeoutMs = spec.versionTimeoutMs ?? 15_000;
   const loginTimeoutMs = spec.loginTimeoutMs ?? 12_000;
@@ -179,6 +182,9 @@ export async function probeCli(spec: ProbeSpec): Promise<Readiness> {
     ? await withScopedTimeout((stepSignal) => loginFn(binary, env, stepSignal), loginTimeoutMs, "login status", signal)
         .then(normalizeLoginReport)
         .catch((error: unknown): ProbeLoginReport => {
+          // Older clients validate a closed probeFailure enum. Like a binary
+          // lookup failure, preflight has no protocol failure to report.
+          if (error instanceof IsolationError) return { state: "error", message: error.message };
           if (error instanceof AgentError && error.code === "auth_required") return { state: "needs-login" };
           return {
             state: "error",
@@ -193,7 +199,12 @@ export async function probeCli(spec: ProbeSpec): Promise<Readiness> {
   const handshakeVersion = report.version ? parseVersion(report.version) : null;
   const remaining = Math.min(versionTimeoutMs, deadline - Date.now());
   const fallback =
-    needsVersionExec && spec.preferHandshakeVersion && !handshakeVersion && !report.probeFailure && remaining > 0;
+    needsVersionExec &&
+    spec.preferHandshakeVersion &&
+    !handshakeVersion &&
+    report.state !== "error" &&
+    !report.probeFailure &&
+    remaining > 0;
   const versionResult = await (concurrentVersion ?? (fallback ? checkVersion(remaining) : null));
 
   if (signal?.aborted) return { ...base, status: "error", binary, provenance, message: "Probe cancelled" };

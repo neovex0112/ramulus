@@ -33,6 +33,7 @@ import {
 import { transitionThemePrefs } from "../theme-transition.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { RangeSlider } from "../ui/RangeSlider.tsx";
+import { useColorInput } from "../ui/use-color-input.ts";
 import { Seg } from "./controls.tsx";
 import "../styles/custom-theme-studio.css";
 
@@ -40,7 +41,6 @@ interface CustomThemesSectionProps {
   dualPalette: boolean;
   activeEditingSlot: "light" | "dark";
   selectedBuiltInPalette: Palette;
-  onSaved: (key: string) => void;
 }
 
 function slotDerivedHex(tokens: ReturnType<typeof deriveCustomThemeTokens>, key: CustomThemeSlotKey): string {
@@ -74,47 +74,38 @@ function HexColorControl({
   onCommit: (hex: string) => void;
 }) {
   const t = useT();
-  const [draft, setDraft] = useState(value);
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
+  const picker = useColorInput(value, onCommit);
+  const [draft, setDraft] = useState<string | null>(null);
+  const finishHex = () => {
+    const next = normalizeHex(draft);
+    setDraft(null);
+    if (next && next !== value) onCommit(next);
+  };
 
   return (
     <div className="cts-color-field">
-      <label className="cts-swatch-btn" style={{ backgroundColor: value }} aria-label={label}>
-        <input
-          type="color"
-          value={value}
-          aria-label={label}
-          onChange={(e) => {
-            const next = normalizeHex(e.currentTarget.value);
-            if (next) onCommit(next);
-          }}
-        />
+      <label className="cts-swatch-btn" style={{ backgroundColor: picker.value }} aria-label={label}>
+        <input {...picker} aria-label={label} />
       </label>
       <input
         id={id}
         type="text"
         className="cts-hex-input"
-        value={draft}
+        value={draft ?? picker.value}
         maxLength={7}
         spellCheck={false}
         autoComplete="off"
         aria-label={t("set.appearance.hexAria", { label })}
         onChange={(e) => {
           const raw = e.currentTarget.value;
-          setDraft(raw);
-          const norm = normalizeHex(raw);
-          if (norm) onCommit(norm);
+          // A three-digit shorthand can still be the start of a six-digit color.
+          const next = raw.length === 7 ? normalizeHex(raw) : null;
+          setDraft(next ? null : raw);
+          if (next && next !== value) onCommit(next);
         }}
-        onBlur={() => {
-          const norm = normalizeHex(draft);
-          if (norm) {
-            setDraft(norm);
-            onCommit(norm);
-          } else {
-            setDraft(value);
-          }
+        onBlur={finishHex}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") finishHex();
         }}
       />
     </div>
@@ -125,7 +116,6 @@ export function CustomThemesSection({
   dualPalette,
   activeEditingSlot,
   selectedBuiltInPalette,
-  onSaved,
 }: CustomThemesSectionProps) {
   const api = useShell();
   const t = useT();
@@ -167,7 +157,6 @@ export function CustomThemesSection({
   const activateCustomTheme = (id: string, origin?: { x: number; y: number } | HTMLElement | null) => {
     const patch = dualPalette && activeEditingSlot === "dark" ? { darkCustomThemeId: id } : { customThemeId: id };
     transitionThemePrefs(api.ui, patch, origin);
-    onSaved("theme");
   };
 
   const upsertAndActivate = (nextPreset: CustomThemePreset, openEditor: boolean) => {
@@ -186,7 +175,6 @@ export function CustomThemesSection({
       setStudioMode(previewAppearance);
       setEditingId(nextPreset.id);
     }
-    onSaved("theme");
   };
 
   const handleCreateNew = () => {
@@ -231,7 +219,6 @@ export function CustomThemesSection({
       darkCustomThemeId: cur.darkCustomThemeId === target.id ? null : cur.darkCustomThemeId,
     });
     if (editingId === target.id) setEditingId(null);
-    onSaved("theme");
   };
 
   const handleImportSubmit = () => {
@@ -249,7 +236,6 @@ export function CustomThemesSection({
       ct.id === editingTheme.id ? { ...updater(ct), updatedAt: Date.now() } : ct,
     );
     setPrefs({ customThemes: nextThemes });
-    onSaved("theme");
   };
 
   const updateEditingVariant = (patch: Partial<CustomThemeVariant>) => {
@@ -657,7 +643,7 @@ export function CustomThemesSection({
             })}
           </div>
 
-          <div className="cts-seeds">
+          <div className="cts-seeds" key={`${editingTheme.id}-${studioMode}`}>
             <div className="cts-seed-card">
               <div className="cts-seed-top">
                 <label htmlFor={baseInputId}>{t("set.appearance.customBase")}</label>
@@ -716,6 +702,7 @@ export function CustomThemesSection({
               </div>
               <div className="cts-contrast-row">
                 <RangeSlider
+                  deferWhileDragging
                   label={t("set.appearance.customContrast")}
                   value={editingVariant.contrast}
                   min={0}
@@ -743,7 +730,7 @@ export function CustomThemesSection({
                 : t("set.appearance.customAdvanced")
             }
           >
-            <div className="cts-slots-grid">
+            <div className="cts-slots-grid" key={`${editingTheme.id}-${studioMode}`}>
               {CUSTOM_THEME_SLOT_KEYS.map((slot) => {
                 const overriddenHex = editingVariant.overrides?.[slot] ?? null;
                 const effectiveHex = overriddenHex ?? slotDerivedHex(editingTokens, slot);

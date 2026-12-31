@@ -12,6 +12,7 @@ import type {
   RoutingSource,
   Workspace,
 } from "@ramulus/core";
+import { indexAssignmentReports, isReportReason, reportPreview } from "./agent-reports.ts";
 
 type GraphTone = "ok" | "run" | "att" | "err" | "muted";
 export type GraphOrientation = "lr" | "tb";
@@ -180,21 +181,11 @@ export interface FitCameraResult {
   y: number;
 }
 
-const LR_CARD_W = 224;
-const LR_CARD_H = 104;
-const LR_LAYER_GAP = 64;
-const LR_SIBLING_GAP = 20;
-const LR_PAD_X = 32;
-const LR_PAD_TOP = 28;
-const LR_PAD_BOTTOM = 32;
-
-const TB_CARD_W = 228;
-const TB_CARD_H = 104;
-const TB_LAYER_GAP = 56;
-const TB_SIBLING_GAP = 20;
-const TB_PAD_X = 32;
-const TB_PAD_TOP = 28;
-const TB_PAD_BOTTOM = 32;
+const CARD_LAYOUTS = {
+  lr: { cardW: 224, cardH: 104, layerGap: 64, siblingGap: 20, padX: 32, padTop: 28, padBottom: 32 },
+  tb: { cardW: 228, cardH: 104, layerGap: 56, siblingGap: 20, padX: 32, padTop: 28, padBottom: 32 },
+  compact: { cardW: 164, cardH: 88, layerGap: 44, siblingGap: 14, padX: 12, padTop: 12, padBottom: 12 },
+};
 
 function resolveNodeStatus(
   node: GraphNodeSummary,
@@ -326,7 +317,7 @@ export function buildEnrichedGraph(dag: GraphDag, store: StoreGraphSlice): Enric
   const workspacesById = new Map(store.workspaces.map((w) => [w.id, w]));
   const assignmentsById = new Map((store.assignments ?? []).map((a) => [a.id, a]));
   const reports = store.reports ?? [];
-  const reportsById = new Map(reports.map((r) => [r.id, r]));
+  const reportFor = indexAssignmentReports(reports);
   const openQuestionsAll = (store.crossQuestions ?? []).filter((q) => q.status === "open");
 
   const rawNodes: GraphNodeSummary[] = [...dag.nodes];
@@ -435,16 +426,11 @@ export function buildEnrichedGraph(dag: GraphDag, store: StoreGraphSlice): Enric
     const agent = resolvedAgentId ? (agentsById.get(resolvedAgentId) ?? null) : null;
     const ws = workspacesById.get(assignment?.targetWorkspaceId ?? raw.workspaceId);
 
-    const latestReport =
-      (assignment?.latestReportId ? (reportsById.get(assignment.latestReportId) ?? null) : null) ??
-      [...reports]
-        .reverse()
-        .find(
-          (r) =>
-            (raw.assignmentId && r.assignmentId === raw.assignmentId) ||
-            (resolvedAgentId && r.agentId === resolvedAgentId),
-        ) ??
-      null;
+    const latestReport = raw.assignmentId
+      ? (reportFor(raw.assignmentId, assignment?.latestReportId) ?? null)
+      : (reports.findLast(
+          (r) => !r.assignmentId && r.agentId === resolvedAgentId && r.coordinationId === dag.coordinationId,
+        ) ?? null);
 
     const openQuestions = openQuestionsAll.filter(
       (q) =>
@@ -496,7 +482,10 @@ export function buildEnrichedGraph(dag: GraphDag, store: StoreGraphSlice): Enric
       openQuestions.length > 0;
     const isCritical = criticalSet.has(raw.id);
 
-    const reason = assignment?.reason ?? null;
+    const reason =
+      isReportReason(assignment?.reason, mergedNode.latestReportSummary) && mergedNode.latestReportStatus
+        ? null
+        : (assignment?.reason ?? null);
     let insightKind: NodeInsightKind | null = null;
     let insightText: string | null = null;
     if (mergedNode.offline) {
@@ -519,7 +508,7 @@ export function buildEnrichedGraph(dag: GraphDag, store: StoreGraphSlice): Enric
       insightText = reason;
     } else if (mergedNode.latestReportSummary) {
       insightKind = "report";
-      insightText = mergedNode.latestReportSummary;
+      insightText = reportPreview(mergedNode.latestReportSummary);
     } else if (assignment?.context.objective) {
       insightKind = "objective";
       insightText = assignment.context.objective;
@@ -700,15 +689,14 @@ function evalCubic(p0: number, p1: number, p2: number, p3: number, t: number): n
  * Computes a clean layered Sugiyama-inspired layout with barycenter crossing minimization,
  * fanned connection ports, and obstacle-avoiding organic cubic Bézier edge routing.
  */
-export function layoutDelegationGraph(graph: EnrichedGraph, orientation: GraphOrientation): DelegationGraphLayout {
+export function layoutDelegationGraph(
+  graph: EnrichedGraph,
+  orientation: GraphOrientation,
+  options: { compact?: boolean; hideRedundantDelegations?: boolean } = {},
+): DelegationGraphLayout {
   const isLR = orientation === "lr";
-  const cardW = isLR ? LR_CARD_W : TB_CARD_W;
-  const cardH = isLR ? LR_CARD_H : TB_CARD_H;
-  const layerGap = isLR ? LR_LAYER_GAP : TB_LAYER_GAP;
-  const siblingGap = isLR ? LR_SIBLING_GAP : TB_SIBLING_GAP;
-  const padX = isLR ? LR_PAD_X : TB_PAD_X;
-  const padTop = isLR ? LR_PAD_TOP : TB_PAD_TOP;
-  const padBottom = isLR ? LR_PAD_BOTTOM : TB_PAD_BOTTOM;
+  const { cardW, cardH, layerGap, siblingGap, padX, padTop, padBottom } =
+    CARD_LAYOUTS[options.compact ? "compact" : orientation];
 
   if (graph.nodes.length === 0) {
     return {
@@ -955,10 +943,19 @@ export function layoutDelegationGraph(graph: EnrichedGraph, orientation: GraphOr
   }
 
   // 4. Route edges with fanned ports & obstacle-avoiding skip-layer detour arcs
+  // Hidden delegation arcs still contribute to ranks and lineage, but must not
+  // reserve outer lanes or spread ports apart when fitting the visible diagram.
+  const visibleEdges = options.hideRedundantDelegations
+    ? graph.edges.filter((edge) => {
+        const from = posById.get(edge.from);
+        const to = posById.get(edge.to);
+        return !(edge.kind === "delegates" && from && to && to.layer - from.layer > 1 && to.item.dependencyIds.length);
+      })
+    : graph.edges;
   // Group outgoing/incoming edges per node to compute graceful fan-out port offsets
   const outByFrom = new Map<string, EnrichedGraphEdge[]>();
   const inByTo = new Map<string, EnrichedGraphEdge[]>();
-  for (const edge of graph.edges) {
+  for (const edge of visibleEdges) {
     if (!posById.has(edge.from) || !posById.has(edge.to)) continue;
     const o = outByFrom.get(edge.from);
     if (o) o.push(edge);
@@ -1010,7 +1007,7 @@ export function layoutDelegationGraph(graph: EnrichedGraph, orientation: GraphOr
   let extraTop = 0;
   let extraBottom = 0;
 
-  for (const edge of graph.edges) {
+  for (const edge of visibleEdges) {
     const fromPos = posById.get(edge.from);
     const toPos = posById.get(edge.to);
     if (!fromPos || !toPos) continue;

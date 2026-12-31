@@ -12,6 +12,8 @@ export interface TabInfo {
   title: string;
   /** Optional compact context badge (e.g. branch/worktree label for cross-worktree tabs). */
   badge?: string | undefined;
+  /** Explicit location for resources outside the selected personal Workspace. */
+  location?: string;
   /** Optional rich hover tooltip (defaults to title). */
   tip?: string;
   icon?: IconName;
@@ -21,6 +23,8 @@ export interface TabInfo {
   dirty?: boolean;
   /** Optional tab-specific context menu items (shown before shared tab actions). */
   menu?: (api: ShellApi, paneId: string) => MenuItem[];
+  /** A selected tab may double as the menu for its visible panel. */
+  activeMenu?: { label?: ReactNode; open: (anchor: HTMLElement) => void };
   /** Optional double-click handler on the tab label (e.g. rename terminal). */
   onDoubleClick?: (api: ShellApi) => void;
 }
@@ -35,6 +39,8 @@ export interface TabsDef {
   /** Tabs whose body lays out as a column (conversations, drafts, viewers, terminals). */
   bodyFlex?: (key: string) => boolean;
   newTabItems?: (api: ShellApi, paneId: string) => MenuItem[];
+  /** Resolve sidebar drops only after a valid pane has accepted the gesture. */
+  resolveDropKey?: (api: ShellApi, key: string) => string | null;
   /** Workspace a key belongs to; opening it switches the Workspace's window group. */
   wsOf?: (key: string, host: HostState, ui: UiState) => string | null;
   /**
@@ -89,6 +95,8 @@ export interface DestDef {
   Single?: ComponentType;
   tabs?: TabsDef;
   right?: RightDef;
+  /** A restricted resource can supply a narrower inspector while it has focus. */
+  rightForTab?: (key: string | null) => RightDef | undefined;
   Crumb: ComponentType<{ tabKey: string | null }>;
   TopActions?: ComponentType<{ tabKey: string | null }>;
   /** Destination-scoped control at the far edge of the title-bar row (search / new). */

@@ -2,6 +2,7 @@
 // Unified concentric Location Capsule trigger + Tier-4 frosted-glass Project & Workspace pickers
 // (auto-upgraded to GPU-composited BottomSheets on mobile) with ProjectAvatar & WorkspaceAvatar icons,
 // worktree-family grouping, compact paths, branch & remote Host badges, instant search, and keyboard nav.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./new-agent-orchestration.css";
 import type { HostSourceSummary } from "@ramulus/client";
 import type { Agent, Host, Project, Workspace } from "@ramulus/core";
@@ -10,49 +11,25 @@ import type { NativeHistoryImport } from "../destinations/history/native-import.
 import { openLocalSessionImportDialog } from "../destinations/history/QuickHistoryImport.tsx";
 import { WorkspaceHistoryDialog } from "../destinations/history/WorkspaceHistoryDialog.tsx";
 import { formatUserError } from "../errors.ts";
+import { buildHostLabels, type HostLabels } from "../host/display-names.ts";
+import { useHostStore, useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
-import {
-  buildWorktreeForest,
-  formatWorkspacePath,
-  indexAgents,
-  isRemote,
-  sortProjects,
-  workspaceSignals,
-} from "../model/tree.ts";
+import { formatWorkspacePath, indexAgents, isRemote, sortProjects, workspaceSignals } from "../model/tree.ts";
 import { ShellContext, useFormTier, useShell } from "../shell/context.ts";
 import { triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import { ProjectAvatar, WorkspaceAvatar } from "../ui/EntityAvatar.tsx";
-import { useWorkspaceGitBranches } from "./model/worktree-telemetry.ts";
+import { usePickerCursor } from "../ui/use-picker-cursor.ts";
+import { buildProjectSummaries, buildWorkspaceTargetSections, type ProjectSummaryItem } from "./model/draft-targets.ts";
+import { defaultWorktreeBaseRef, useWorkspaceGitBranches } from "./model/worktree-telemetry.ts";
 import { useListScrollFade } from "./use-list-scroll-fade.ts";
 
 const WS_SEARCH_THRESHOLD = 5;
 const PROJECT_FILTER_WS_THRESHOLD = 6;
 const PROJECT_SEARCH_THRESHOLD = 5;
 
-export interface OrderedWorkspaceItem {
-  workspace: Workspace;
-  isWorktreeChild: boolean;
-  depth?: number;
-  parentBranch?: string | null;
-}
-
-export interface WorkspaceTargetSection {
-  project: Project;
-  items: OrderedWorkspaceItem[];
-}
-
-export interface ProjectSummaryItem {
-  project: Project;
-  workspaces: OrderedWorkspaceItem[];
-  availableWorkspace: Workspace | null;
-  activeCount: number;
-  unavailableCount: number;
-  remoteHostNames: string[];
-  previewLine: string;
-}
-
 export interface DraftTargetBarProps {
+  hostLabels?: HostLabels;
   project: Project | undefined;
   workspace: Workspace;
   projects: readonly Project[];
@@ -72,193 +49,10 @@ export interface DraftTargetBarProps {
   showHistory?: boolean | undefined;
 }
 
-/**
- * Orders a project's non-archived workspaces cleanly:
- * system spaces (`home`, `companion`) first, then primary repositories paired immediately with their child
- * Git worktrees (marked `isWorktreeChild`), then any remaining standalone workspaces.
- */
-export function orderProjectWorkspaces(projectWorkspaces: readonly Workspace[]): OrderedWorkspaceItem[] {
-  const active = projectWorkspaces.filter((w) => !w.archived);
-  if (active.length === 0) return [];
-
-  const systemRank = (w: Workspace) => (w.role === "home" ? 0 : w.role === "companion" ? 1 : 2);
-  const sorted = [...active].sort((a, b) => {
-    const sr = systemRank(a) - systemRank(b);
-    if (sr !== 0) return sr;
-    const pr = Number(Boolean(b.primary)) - Number(Boolean(a.primary));
-    if (pr !== 0) return pr;
-    const wt = Number(Boolean(a.worktree)) - Number(Boolean(b.worktree));
-    if (wt !== 0) return wt;
-    return a.createdAt - b.createdAt || a.name.localeCompare(b.name);
-  });
-
-  return buildWorktreeForest(sorted).map((node) => ({
-    workspace: node.ws,
-    isWorktreeChild: node.isFamilyChild,
-    depth: node.depth,
-    parentBranch: node.parentBranch,
-  }));
-}
-
-/** Picks the best workspace when switching to a Project (current if already inside, else primary available, else first available). */
-export function pickDefaultWorkspaceForProject(
-  ordered: readonly OrderedWorkspaceItem[],
-  currentWorkspaceId: string,
-): Workspace | null {
-  const current = ordered.find((x) => x.workspace.id === currentWorkspaceId && !x.workspace.unavailable);
-  if (current) return current.workspace;
-  const primary = ordered.find((x) => x.workspace.primary && !x.workspace.unavailable);
-  if (primary) return primary.workspace;
-  const firstAvailable = ordered.find((x) => !x.workspace.unavailable);
-  return firstAvailable?.workspace ?? null;
-}
-
-export function buildWorkspaceTargetSections(opts: {
-  projects: readonly Project[];
-  workspaces: readonly Workspace[];
-  host: Host | null;
-  sourceForWorkspace?: ((wsId: string) => HostSourceSummary | undefined) | undefined;
-  query: string;
-  filterProjectId: string | null;
-}): WorkspaceTargetSection[] {
-  const needle = opts.query.trim().toLowerCase();
-  const sortedProjects = sortProjects(opts.projects);
-  const filterProj = opts.filterProjectId ? sortedProjects.find((p) => p.id === opts.filterProjectId) : undefined;
-  const filterGroupKey = filterProj && !filterProj.personal ? filterProj.groupKey?.trim() || null : null;
-
-  // Merge non-personal Projects sharing a canonical `groupKey` so cross-Host CompositeProjects appear once.
-  const mergedBuckets: { project: Project; memberIds: string[] }[] = [];
-  const byGroupKey = new Map<string, { project: Project; memberIds: string[] }>();
-  for (const project of sortedProjects) {
-    const gk = !project.personal ? project.groupKey?.trim() || null : null;
-    if (opts.filterProjectId) {
-      const matchesFilter = project.id === opts.filterProjectId || (Boolean(filterGroupKey) && gk === filterGroupKey);
-      if (!matchesFilter) continue;
-    }
-    if (gk) {
-      const existing = byGroupKey.get(gk);
-      if (existing) {
-        existing.memberIds.push(project.id);
-        continue;
-      }
-      const bucket = { project, memberIds: [project.id] };
-      byGroupKey.set(gk, bucket);
-      mergedBuckets.push(bucket);
-    } else {
-      mergedBuckets.push({ project, memberIds: [project.id] });
-    }
-  }
-
-  const sections: WorkspaceTargetSection[] = [];
-  for (const { project, memberIds } of mergedBuckets) {
-    const idSet = new Set(memberIds);
-    const ordered = orderProjectWorkspaces(opts.workspaces.filter((w) => idSet.has(w.projectId)));
-    if (ordered.length === 0) continue;
-
-    const matched = needle
-      ? ordered.filter(({ workspace: w }) => {
-          const src = opts.sourceForWorkspace?.(w.id);
-          const hostName = src?.alias ?? src?.name ?? (isRemote(w, opts.host) ? w.hostId : "");
-          const haystack = [
-            project.name,
-            w.name,
-            w.branch ?? "",
-            w.path,
-            formatWorkspacePath(w.path),
-            hostName,
-            w.worktree ? "worktree" : "",
-            w.role ?? "",
-          ]
-            .join(" ")
-            .toLowerCase();
-          return haystack.includes(needle);
-        })
-      : ordered;
-
-    if (matched.length > 0) {
-      sections.push({ project, items: matched });
-    }
-  }
-  return sections;
-}
-
-export function buildProjectSummaries(opts: {
-  projects: readonly Project[];
-  workspaces: readonly Workspace[];
-  host: Host | null;
-  sourceForWorkspace?: ((wsId: string) => HostSourceSummary | undefined) | undefined;
-  currentWorkspaceId: string;
-  query: string;
-}): ProjectSummaryItem[] {
-  const needle = opts.query.trim().toLowerCase();
-  const sortedProjects = sortProjects(opts.projects);
-  const buckets: { project: Project; memberIds: string[] }[] = [];
-  const byGroupKey = new Map<string, { project: Project; memberIds: string[] }>();
-  for (const project of sortedProjects) {
-    const gk = !project.personal ? project.groupKey?.trim() || null : null;
-    if (gk) {
-      const existing = byGroupKey.get(gk);
-      if (existing) {
-        existing.memberIds.push(project.id);
-        continue;
-      }
-      const bucket = { project, memberIds: [project.id] };
-      byGroupKey.set(gk, bucket);
-      buckets.push(bucket);
-    } else {
-      buckets.push({ project, memberIds: [project.id] });
-    }
-  }
-  const out: ProjectSummaryItem[] = [];
-
-  for (const { project, memberIds } of buckets) {
-    const idSet = new Set(memberIds);
-    const ordered = orderProjectWorkspaces(opts.workspaces.filter((w) => idSet.has(w.projectId)));
-    const hostLabels = new Set<string>();
-    let unavailableCount = 0;
-    for (const { workspace: w } of ordered) {
-      if (w.unavailable) unavailableCount++;
-      const src = opts.sourceForWorkspace?.(w.id);
-      const remote = src ? !src.local : isRemote(w, opts.host);
-      if (remote) hostLabels.add(src?.alias ?? src?.name ?? w.hostId);
-      else if (memberIds.length > 1 && src) hostLabels.add(src.alias ?? src.name ?? "Local");
-    }
-
-    if (needle) {
-      const haystack = [
-        project.name,
-        project.personal ? "personal" : "",
-        ...ordered.flatMap(({ workspace: w }) => [w.name, w.branch ?? "", formatWorkspacePath(w.path)]),
-        ...hostLabels,
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(needle)) continue;
-    }
-
-    const previewParts = ordered.slice(0, 3).map(({ workspace: w }) => {
-      if (ordered.length === 1 && w.branch) return `${w.name} · ${w.branch}`;
-      return w.name;
-    });
-    const extraCount = ordered.length - previewParts.length;
-    const previewLine = extraCount > 0 ? `${previewParts.join(" · ")} +${extraCount}` : previewParts.join(" · ");
-
-    out.push({
-      project,
-      workspaces: ordered,
-      availableWorkspace: pickDefaultWorkspaceForProject(ordered, opts.currentWorkspaceId),
-      activeCount: ordered.length,
-      unavailableCount,
-      remoteHostNames: [...hostLabels],
-      previewLine,
-    });
-  }
-  return out;
-}
-
 /* ── Workspace Picker Popover ────────────────────────────────────────────── */
 
 interface WorkspacePickerPopoverProps {
+  labels: HostLabels;
   currentWorkspace: Workspace;
   currentProject: Project | undefined;
   projects: readonly Project[];
@@ -273,6 +67,7 @@ interface WorkspacePickerPopoverProps {
 }
 
 function WorkspacePickerPopover({
+  labels,
   currentWorkspace,
   currentProject,
   projects,
@@ -303,6 +98,17 @@ function WorkspacePickerPopover({
     return sortProjects(projects).filter((p) => projectIdsWithWs.has(p.id));
   }, [projects, activeWorkspaces]);
 
+  const personalNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const p of nonEmptyProjects) {
+      if (!p.personal) continue;
+      const ws = activeWorkspaces.find((w) => w.projectId === p.id);
+      const name = ws && labels.personal(p, sourceForWorkspace?.(ws.id));
+      if (name) names.set(p.id, name);
+    }
+    return names;
+  }, [labels, nonEmptyProjects, activeWorkspaces, sourceForWorkspace]);
+
   const isMultiHost = useMemo(() => {
     if ((hostSources?.length ?? 0) > 1) return true;
     return activeWorkspaces.some((w) => {
@@ -319,6 +125,7 @@ function WorkspacePickerPopover({
   const sections = useMemo(
     () =>
       buildWorkspaceTargetSections({
+        hostLabels: labels,
         projects,
         workspaces,
         host,
@@ -326,7 +133,7 @@ function WorkspacePickerPopover({
         query: q,
         filterProjectId,
       }),
-    [projects, workspaces, host, sourceForWorkspace, q, filterProjectId],
+    [labels, projects, workspaces, host, sourceForWorkspace, q, filterProjectId],
   );
 
   const flatRows = useMemo(
@@ -341,8 +148,7 @@ function WorkspacePickerPopover({
     return firstEnabled >= 0 ? firstEnabled : -1;
   }, [flatRows, currentWorkspace.id]);
 
-  const [focusIdx, setFocusIdx] = useState(defaultFocusIdx);
-  useEffect(() => setFocusIdx(defaultFocusIdx), [defaultFocusIdx]);
+  const [focusIdx, setFocusIdx] = usePickerCursor(defaultFocusIdx, -1);
 
   const { fade, onScroll } = useListScrollFade(listRef, `${flatRows.length}:${q}:${filterProjectId ?? ""}`);
 
@@ -405,7 +211,7 @@ function WorkspacePickerPopover({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [flatRows, focusIdx, q, filterProjectId]);
+  }, [flatRows, focusIdx, setFocusIdx, q, filterProjectId]);
 
   let cursor = 0;
 
@@ -463,7 +269,7 @@ function WorkspacePickerPopover({
                 onClick={() => setFilterProjectId(active ? null : p.id)}
               >
                 <ProjectAvatar project={p} workspaces={workspaces} size="xs" />
-                <span className="ell">{p.name}</span>
+                <span className="ell">{personalNames.get(p.id) ?? p.name}</span>
               </button>
             );
           })}
@@ -488,7 +294,9 @@ function WorkspacePickerPopover({
               <div className="tpk-group">
                 <span className="tpk-group-id">
                   <ProjectAvatar project={section.project} workspaces={workspaces} size="xs" />
-                  <span className="tpk-group-name ell">{section.project.name}</span>
+                  <span className="tpk-group-name ell">
+                    {personalNames.get(section.project.id) ?? section.project.name}
+                  </span>
                 </span>
                 <span className="tpk-group-count num">{section.items.length}</span>
               </div>
@@ -500,9 +308,11 @@ function WorkspacePickerPopover({
                 const highlighted = idx === focusIdx && !unavailable;
                 const src = sourceForWorkspace?.(w.id);
                 const remote = src ? !src.local : isRemote(w, host);
-                const hostName = src?.alias?.trim() || src?.name || (remote ? w.hostId : null);
-                const showHost = Boolean(hostName && (isMultiHost || remote));
+                const hostName = labels.name(src) || (remote ? w.hostId : null);
                 const hostOffline = Boolean(src && src.connection !== "live");
+                const showHost = Boolean(
+                  hostName && (isMultiHost || remote) && (hostOffline || !personalNames.has(section.project.id)),
+                );
                 const compactPath = formatWorkspacePath(w.path) || w.path;
                 const unavText = w.unavailable ? formatUserError(w.unavailable, t) : "";
                 const sig = workspaceSignals(agentIdx, w.id);
@@ -515,7 +325,7 @@ function WorkspacePickerPopover({
                     role="menuitemradio"
                     aria-checked={checked}
                     aria-disabled={unavailable || undefined}
-                    data-active={highlighted && !isMobileTier ? "true" : undefined}
+                    data-active={highlighted ? "true" : undefined}
                     data-ws-id={w.id}
                     title={unavailable ? unavText : w.path}
                     onPointerMove={(e) => {
@@ -529,7 +339,7 @@ function WorkspacePickerPopover({
 
                     <span className="ot tpk-main">
                       <span className="tpk-row-top">
-                        <b>{w.name}</b>
+                        <b>{labels.workspace(w)}</b>
                         {w.branch ? (
                           <span className="tpk-pill is-branch mono" title={w.branch}>
                             <Icon name="branch" cls="xs" />
@@ -616,6 +426,7 @@ function WorkspacePickerPopover({
 /* ── Project Picker Popover ──────────────────────────────────────────────── */
 
 interface ProjectPickerPopoverProps {
+  labels: HostLabels;
   currentProject: Project | undefined;
   currentWorkspace: Workspace;
   projects: readonly Project[];
@@ -629,6 +440,7 @@ interface ProjectPickerPopoverProps {
 }
 
 function ProjectPickerPopover({
+  labels,
   currentProject,
   currentWorkspace,
   projects,
@@ -656,6 +468,7 @@ function ProjectPickerPopover({
   const summaries = useMemo(
     () =>
       buildProjectSummaries({
+        hostLabels: labels,
         projects,
         workspaces,
         host,
@@ -663,7 +476,7 @@ function ProjectPickerPopover({
         currentWorkspaceId: currentWorkspace.id,
         query: q,
       }),
-    [projects, workspaces, host, sourceForWorkspace, currentWorkspace.id, q],
+    [labels, projects, workspaces, host, sourceForWorkspace, currentWorkspace.id, q],
   );
 
   const isRowDisabled = (row: ProjectSummaryItem) => {
@@ -682,8 +495,7 @@ function ProjectPickerPopover({
     return firstEnabled >= 0 ? firstEnabled : -1;
   }, [summaries, currentProject?.id, onAddWorkspace]);
 
-  const [focusIdx, setFocusIdx] = useState(defaultFocusIdx);
-  useEffect(() => setFocusIdx(defaultFocusIdx), [defaultFocusIdx]);
+  const [focusIdx, setFocusIdx] = usePickerCursor(defaultFocusIdx, -1);
 
   const { fade, onScroll } = useListScrollFade(listRef, `${summaries.length}:${q}`);
 
@@ -753,7 +565,7 @@ function ProjectPickerPopover({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [summaries, focusIdx, q, currentProject?.id, onAddWorkspace]);
+  }, [summaries, focusIdx, setFocusIdx, q, currentProject?.id, onAddWorkspace]);
 
   return (
     <div ref={rootRef} className="tpk-view" tabIndex={-1}>
@@ -823,7 +635,7 @@ function ProjectPickerPopover({
                   role="menuitemradio"
                   aria-checked={checked}
                   aria-disabled={disabled || undefined}
-                  data-active={highlighted && !isMobileTier ? "true" : undefined}
+                  data-active={highlighted ? "true" : undefined}
                   data-project-id={row.project.id}
                   title={subText}
                   onPointerMove={(e) => {
@@ -837,7 +649,7 @@ function ProjectPickerPopover({
 
                   <span className="ot tpk-main">
                     <span className="tpk-row-top">
-                      <b>{row.project.name}</b>
+                      <b>{row.displayName}</b>
                       <span className="tpk-pill num">{t("draft.target.wsCount", { count: row.activeCount })}</span>
                       {row.remoteHostNames.length > 0 ? (
                         <span className="tpk-pill is-host">
@@ -903,6 +715,7 @@ export function DraftTargetBar({
   agents,
   host,
   hostSources,
+  hostLabels,
   sourceForWorkspace,
   disabled = false,
   onSelectWorkspace,
@@ -920,8 +733,10 @@ export function DraftTargetBar({
 
   const source = sourceForWorkspace?.(ws.id);
   const remote = source ? !source.local : isRemote(ws, host);
-  const hasMultipleHosts = (hostSources?.filter((s) => s.enabled).length ?? 0) > 1;
-  const hostName = source?.alias?.trim() || source?.name || (remote ? ws.hostId : null);
+  const labels = hostLabels ?? buildHostLabels(hostSources, undefined, t);
+  const hostName = labels.name(source) || (remote ? ws.hostId : null);
+  const personalName = labels.personal(project, source);
+  const projectName = personalName ?? project?.name;
 
   const openProjectPicker = (anchor: HTMLElement) => {
     if (disabled) return;
@@ -929,6 +744,7 @@ export function DraftTargetBar({
       anchor,
       (close) => (
         <ProjectPickerPopover
+          labels={labels}
           currentProject={project}
           currentWorkspace={ws}
           projects={projects}
@@ -958,6 +774,7 @@ export function DraftTargetBar({
       anchor,
       (close) => (
         <WorkspacePickerPopover
+          labels={labels}
           currentWorkspace={ws}
           currentProject={project}
           projects={projects}
@@ -992,7 +809,7 @@ export function DraftTargetBar({
             disabled={disabled}
             aria-haspopup="menu"
             data-tip={t("draft.changeProject")}
-            aria-label={t("draft.projectAria", { name: project?.name ?? "" })}
+            aria-label={t("draft.projectAria", { name: projectName ?? "" })}
             onClick={(e) => openProjectPicker(e.currentTarget)}
           >
             {project ? (
@@ -1002,7 +819,7 @@ export function DraftTargetBar({
                 <Icon name="tree" cls="xs" />
               </span>
             )}
-            <span className="nt-name ell">{project?.name}</span>
+            <span className="nt-name ell">{projectName}</span>
             <Icon name="down" cls="xs nt-chev" />
           </button>
 
@@ -1016,18 +833,18 @@ export function DraftTargetBar({
             disabled={disabled}
             aria-haspopup="menu"
             data-tip={t("draft.changeWs")}
-            aria-label={t("draft.wsAria", { name: ws.name })}
+            aria-label={t("draft.wsAria", { name: labels.workspace(ws) })}
             onClick={(e) => openWorkspacePicker(e.currentTarget)}
           >
             <WorkspaceAvatar workspace={ws} size="sm" />
-            <span className="nt-name is-primary ell">{ws.name}</span>
+            <span className="nt-name is-primary ell">{labels.workspace(ws)}</span>
             {ws.branch ? (
               <span className="nt-pill nt-branch mono">
                 <Icon name="branch" cls="xs" />
                 <span>{ws.branch}</span>
               </span>
             ) : null}
-            {remote && hasMultipleHosts && hostName ? (
+            {remote && labels.multiple && !personalName && hostName ? (
               <span className="nt-pill nt-host">
                 <Icon name="server" cls="xs" />
                 <span>{hostName}</span>
@@ -1175,7 +992,7 @@ function WorktreeBaseOptions({
           </button>
         ) : loading || !options.length ? (
           <div className="mi" role="status">
-            {t(loading ? "common.loading" : "composer.trigger.none")}
+            {loading ? <SurfacePending variant="inline" /> : t("composer.trigger.none")}
           </div>
         ) : null}
       </div>
@@ -1183,7 +1000,7 @@ function WorktreeBaseOptions({
   );
 }
 
-export function DraftWorktreeBase({
+function DraftWorktreeBase({
   workspace,
   baseRef,
   defaultBaseRef,
@@ -1208,6 +1025,7 @@ export function DraftWorktreeBase({
       aria-haspopup="dialog"
       disabled={disabled}
       data-tip={label}
+      aria-label={label}
       onClick={(e) =>
         api.overlays.popover(
           e.currentTarget,
@@ -1225,65 +1043,139 @@ export function DraftWorktreeBase({
         )
       }
     >
-      <span className="mono ell">{label}</span>
+      <Icon name="branch" cls="sm" />
+      <span className="ell">{selected}</span>
       <Icon name="down" cls="xs" />
     </button>
+  );
+}
+
+export function DraftWorktreeFields({
+  workspace,
+  state,
+  defaultBaseRef,
+  disabled,
+  locked = false,
+  onChange,
+  close,
+}: {
+  workspace: Workspace;
+  state: DraftWorktreeState;
+  defaultBaseRef: string;
+  disabled: boolean;
+  locked?: boolean;
+  onChange: (next: DraftWorktreeState) => void;
+  close?: () => void;
+}) {
+  const t = useT();
+  const env = useDeviceEnvironment();
+  // The Inspector may never have opened, especially on a phone.
+  const host = useHostStore();
+  const id = workspace.id;
+  const live = useHostTree((s) => (host.connectionForWorkspace?.(id) ?? s.connection) === "live");
+  const dirtyCount = useHostTree((s) => s.changesByWorkspace[id]?.data?.files.length ?? 0);
+  useEffect(() => {
+    if (!live || locked) return;
+    const release = host.watchWorkspaceChanges?.(id);
+    host.loadWorkspaceChanges(id, { silent: true });
+    return release;
+  }, [host, id, live, locked]);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const focusInput = !!close && env.input.keyboardMode !== "virtual";
+  useEffect(() => {
+    if (!focusInput) return;
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focusInput]);
+
+  return (
+    <div className="draft-wt-fields">
+      <div className="draft-wt-route">
+        <DraftWorktreeBase
+          workspace={workspace}
+          baseRef={state.baseRef}
+          defaultBaseRef={defaultBaseRef}
+          disabled={disabled || locked}
+          onChange={(baseRef) => onChange({ ...state, baseRef })}
+        />
+        <Icon name="arrowR" cls="sm" />
+        <input
+          ref={inputRef}
+          type="text"
+          className="draft-wt-branch"
+          value={state.branch}
+          aria-label={t("wt.wizard.branch")}
+          placeholder={t("draft.wt.branchPlaceholder")}
+          autoCapitalize="none"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={disabled || locked}
+          onChange={(e) => onChange({ ...state, branch: e.currentTarget.value })}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            if (close) close();
+            else e.currentTarget.blur();
+          }}
+        />
+        {!close ? (
+          <button
+            type="button"
+            className="ibtn draft-wt-dismiss"
+            aria-label={t("draft.wt.current")}
+            disabled={disabled}
+            onClick={() => onChange({ ...state, mode: "current" })}
+          >
+            <Icon name="x" cls="sm" />
+          </button>
+        ) : null}
+      </div>
+      {dirtyCount > 0 ? (
+        <fieldset className="seg draft-wt-carry" aria-label={t("draft.wt.carryLabel")}>
+          {(["none", "copy", "move"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={state.carry === m}
+              disabled={disabled || locked}
+              onClick={() => onChange({ ...state, carry: m })}
+            >
+              {t(m === "none" ? "draft.wt.carryClean" : m === "copy" ? "draft.wt.carryCopy" : "draft.wt.carryMove")}
+            </button>
+          ))}
+        </fieldset>
+      ) : null}
+    </div>
   );
 }
 
 function DraftWorktreePopover({
   workspace: ws,
   initial,
-  defaultBaseRef,
-  dirtyCount,
   disabled,
   onChange,
   close,
 }: {
   workspace: Workspace;
   initial: DraftWorktreeState;
-  defaultBaseRef?: string | undefined;
-  dirtyCount: number;
   disabled: boolean;
   onChange: (next: DraftWorktreeState) => void;
   close: () => void;
 }) {
   const t = useT();
-  const env = useDeviceEnvironment();
-  const isVirtualKb = env.input.keyboardMode === "virtual";
   const [st, setSt] = useState<DraftWorktreeState>(initial);
-  const inputRef = useRef<HTMLInputElement>(null);
-
+  // A portal outlives the render that opened it. Observe the same cached refs as Send.
+  const branches = useWorkspaceGitBranches(ws, st.mode === "new");
   const commit = (patch: Partial<DraftWorktreeState>) => {
     const next = { ...st, ...patch };
     setSt(next);
     onChange(next);
   };
 
-  useEffect(() => {
-    if (st.mode === "new" && !isVirtualKb) {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [st.mode, isVirtualKb]);
-
   return (
     <div className="wt-pop-body">
-      <div className="wt-pop-head">
-        <span className="wt-pop-title">
-          <Icon name="branch" cls="xs" />
-          <b>{t("draft.wt.new")}</b>
-        </span>
-        {st.mode === "new" ? (
-          <DraftWorktreeBase
-            workspace={ws}
-            baseRef={st.baseRef}
-            defaultBaseRef={defaultBaseRef}
-            disabled={disabled}
-            onChange={(baseRef) => commit({ baseRef })}
-          />
-        ) : null}
-      </div>
-
       <fieldset className="seg wt-pop-mode" aria-label={t("draft.wt.new")}>
         <button
           type="button"
@@ -1304,63 +1196,17 @@ function DraftWorktreePopover({
       </fieldset>
 
       {st.mode === "new" ? (
-        <div className="wt-pop-fields">
-          <input
-            ref={inputRef}
-            type="text"
-            className="input sm mono wt-pop-branch"
-            value={st.branch}
-            aria-label={t("wt.wizard.branch")}
-            placeholder={t("draft.wt.branchPlaceholder")}
-            disabled={disabled}
-            onChange={(e) => commit({ branch: e.currentTarget.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                close();
-              }
-            }}
-          />
-          {dirtyCount > 0 ? (
-            <div className="wt-pop-carry">
-              <span className="wt-pop-carry-lbl">{t("draft.wt.carryLabel")}</span>
-              <div className="seg draft-wt-carry">
-                {(["none", "copy", "move"] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    aria-pressed={st.carry === m}
-                    disabled={disabled}
-                    onClick={() => commit({ carry: m })}
-                  >
-                    {t(
-                      m === "none" ? "draft.wt.carryClean" : m === "copy" ? "draft.wt.carryCopy" : "draft.wt.carryMove",
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
+        <DraftWorktreeFields
+          workspace={ws}
+          state={st}
+          defaultBaseRef={defaultWorktreeBaseRef(branches.data, ws.branch)}
+          disabled={disabled}
+          onChange={commit}
+          close={close}
+        />
       ) : null}
 
       <div className="wt-pop-foot">
-        {st.mode === "new" ? (
-          <button
-            type="button"
-            className="orch-foot-chip"
-            disabled={disabled}
-            onClick={() => {
-              commit({ mode: "current" });
-              close();
-            }}
-          >
-            <Icon name="reset" cls="xs" />
-            <span>{t("draft.wt.current")}</span>
-          </button>
-        ) : (
-          <span />
-        )}
         <button type="button" className="orch-foot-done" onClick={close}>
           {t("draft.orch.done")}
         </button>
@@ -1372,25 +1218,21 @@ function DraftWorktreePopover({
 export function DraftTrayActions({
   workspace: ws,
   disabled = false,
-  defaultBaseRef,
   worktreeEnabled = false,
   worktreeState,
-  dirtyCount = 0,
   onChangeWorktree,
 }: {
   workspace: Workspace;
   disabled?: boolean;
-  defaultBaseRef?: string | undefined;
   worktreeEnabled?: boolean;
   worktreeState?: DraftWorktreeState | undefined;
-  dirtyCount?: number;
   onChangeWorktree?: ((next: DraftWorktreeState) => void) | undefined;
 }) {
   const api = useShell();
   const t = useT();
   const historyImports = useRef(new Map<string, NativeHistoryImport>());
-  const latestWtRef = useRef({ onChangeWorktree, dirtyCount, disabled });
-  latestWtRef.current = { onChangeWorktree, dirtyCount, disabled };
+  const latestWtRef = useRef({ onChangeWorktree, disabled });
+  latestWtRef.current = { onChangeWorktree, disabled };
 
   const wtActive = worktreeState?.mode === "new";
   const wtBranchTrim = worktreeState?.branch.trim() ?? "";
@@ -1412,8 +1254,6 @@ export function DraftTrayActions({
         <DraftWorktreePopover
           workspace={ws}
           initial={initial}
-          defaultBaseRef={defaultBaseRef}
-          dirtyCount={latestWtRef.current.dirtyCount}
           disabled={latestWtRef.current.disabled}
           onChange={(next) => latestWtRef.current.onChangeWorktree?.(next)}
           close={close}

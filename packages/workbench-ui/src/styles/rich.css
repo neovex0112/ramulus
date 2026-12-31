@@ -186,9 +186,12 @@
   border-radius: var(--radius-pill);
 }
 @media (hover: hover) and (pointer: fine) {
+  .rich-code-body[data-folding] + .rich-code-foot .rich-fold-btn,
   .rich-fold-btn:hover {
     color: var(--text);
     background: var(--hover);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 }
 .rich-code .ibtn.is-on {
@@ -197,9 +200,50 @@
 }
 
 /* ── GFM Rich Table ── */
+.rich-table {
+  container-name: richtable;
+  container-type: inline-size;
+}
 .rich-table-head {
   min-height: 32px;
   padding: 4px 10px 4px 14px;
+}
+.rich-table-frame {
+  position: relative;
+}
+.rich-table-frame::before,
+.rich-table-frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity var(--motion-feedback) var(--ease-standard);
+}
+.rich-table-frame::before {
+  left: 0;
+  background: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--text) 5%, var(--stage-panel)) 0%,
+    color-mix(in oklab, var(--stage-panel) 84%, transparent) 44%,
+    transparent 100%
+  );
+}
+.rich-table-frame::after {
+  right: 0;
+  background: linear-gradient(
+    to left,
+    color-mix(in oklab, var(--text) 5%, var(--stage-panel)) 0%,
+    color-mix(in oklab, var(--stage-panel) 84%, transparent) 44%,
+    transparent 100%
+  );
+}
+.rich-table-frame[data-fade-left="true"]::before,
+.rich-table-frame[data-fade-right="true"]::after {
+  opacity: 1;
 }
 /* Keep default overscroll-behavior: auto so vertical/diagonal scrolling chains to .scroll
    even when the table fits within max-height or reaches its internal top/bottom edge. */
@@ -207,9 +251,13 @@
   overflow: auto;
   max-height: 440px;
 }
+:where(:root[data-tier="mobile"]) .rich-table-scroll {
+  max-height: clamp(220px, calc(var(--vp-h, 100dvh) * 0.6), 560px);
+}
 .rich-table table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--text-meta);
   line-height: 1.5;
   margin: 0;
@@ -226,14 +274,16 @@
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
-.rich-table-scroll[data-scrolled-y] thead th {
-  background: color-mix(in oklab, var(--raised) 88%, var(--inset));
-}
 .rich-table tbody td {
   padding: 8px 12px;
   border-bottom: 1px solid var(--hairline);
   color: var(--text);
   vertical-align: top;
+  overflow-wrap: break-word;
+}
+/* Override .prose-a's `overflow-wrap: anywhere` inside table cells so short inline code
+   tokens (e.g. `/invite`, `/device`) never collapse min-content width and split mid-word. */
+.rich-table :is(th, td) code {
   overflow-wrap: break-word;
 }
 .rich-table tbody tr:last-child td {
@@ -245,6 +295,42 @@
 @media (hover: hover) and (pointer: fine) {
   .rich-table tbody tr:hover {
     background: var(--hover);
+  }
+}
+@container richtable (max-width: 560px) {
+  .rich-table thead th {
+    padding: 7px 10px;
+    white-space: normal;
+    overflow-wrap: break-word;
+    vertical-align: top;
+  }
+  .rich-table tbody td {
+    padding: 7px 10px;
+  }
+  /* On narrow cards (phones & compact splits), let 3+ column tables size naturally up to
+     balanced per-column ceilings so short tables (like 3-col summaries) still fit cleanly
+     without scrolling while dense multi-column tables scroll horizontally instead of
+     crushing col 1 into 3-char vertical strips. */
+  .rich-table:not([data-cols="1"], [data-cols="2"]) table {
+    width: max-content;
+    min-width: 100%;
+  }
+  .rich-table:not([data-cols="1"], [data-cols="2"]) :is(th, td) {
+    min-width: 4rem;
+    max-width: 15rem;
+  }
+  .rich-table:not([data-cols="1"], [data-cols="2"]) :is(th, td):first-child {
+    min-width: 4.5rem;
+    max-width: 9.5rem;
+  }
+  .rich-table:is([data-cols="1"], [data-cols="2"]) :is(th, td):first-child {
+    min-width: 5rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rich-table-frame::before,
+  .rich-table-frame::after {
+    transition: none;
   }
 }
 
@@ -414,11 +500,6 @@
   /* Keep the transparent iframe viewport unrounded so GenUI content owns its own corner geometry without clipping. */
   border-radius: 0;
   background: transparent;
-  transition: height var(--motion-surface) var(--ease-expo);
-  will-change: height;
-}
-.genui-frame.is-streaming-frame {
-  transition-duration: var(--motion-feedback);
 }
 .genui-frame.is-double-buffer-staging {
   position: absolute;
@@ -625,41 +706,6 @@
   border-radius: 0;
   overflow: hidden;
 }
-.genui-frame-wrap.is-clipped::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 56px;
-  pointer-events: none;
-  background: linear-gradient(to bottom, transparent 0%, color-mix(in oklab, var(--surface) 92%, transparent) 100%);
-}
-.genui-foot {
-  display: flex;
-  justify-content: center;
-  margin-top: 8px;
-}
-.genui-foot.is-overlay {
-  position: relative;
-  z-index: 2;
-  margin-top: -18px;
-}
-.btn.genui-expand-btn {
-  border: 1px solid var(--glass-border);
-  background: var(--glass-pill-bg);
-  border-radius: var(--radius-pill);
-  padding: 0 14px;
-  box-shadow: var(--glass-pill-shadow);
-  -webkit-backdrop-filter: var(--glass-tip-blur);
-  backdrop-filter: var(--glass-tip-blur);
-}
-:root:is([data-glass="off"], [data-theme-transition="radial"]) .btn.genui-expand-btn {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--raised);
-  box-shadow: var(--elevation-raised);
-}
 .genui-source-wrap > .rich-card {
   margin: 0;
 }
@@ -683,22 +729,14 @@
     background var(--motion-surface) var(--ease-standard),
     box-shadow var(--motion-surface) var(--ease-standard);
 }
-.genui-stream-head {
-  display: flex;
-  flex-direction: column;
-}
 .genui-shell.is-streaming-live .genui-skel-head {
   margin-bottom: 12px;
-}
-.genui-shell.is-streaming-live .genui-skel-prog {
-  margin: -2px 0 12px;
 }
 .genui-skel-head {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  margin-bottom: 14px;
 }
 .genui-skel-dot {
   flex: none;
@@ -725,21 +763,6 @@
   font-size: var(--text-caption);
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
-}
-.genui-skel-prog {
-  height: 3px;
-  width: 100%;
-  margin: -4px 0 12px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--text) 8%, transparent);
-  overflow: hidden;
-}
-.genui-skel-prog > span {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-pill);
-  background: var(--brand-accent);
-  transition: width 260ms var(--ease-standard);
 }
 .genui-fix-bar {
   display: flex;
@@ -1333,6 +1356,30 @@
 .img-gallery.is-grid-3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   max-width: 520px;
+}
+/* Keep message previews compact without shrinking documents or the lightbox.
+   Width follows the reserved aspect ratio so portraits don't get side gutters. */
+:is(.conv .col, .companion-stream-scroll) {
+  --message-image-height: 240px;
+  --message-image-width: 320px;
+}
+@container pane (max-width: 590px) {
+  :is(.conv .col, .companion-stream-scroll) {
+    --message-image-height: 180px;
+    --message-image-width: 240px;
+  }
+}
+:is(.conv .col, .companion-stream-scroll) .inline-img-frame.is-single {
+  width: min(100%, var(--message-image-width), calc(var(--message-image-height) * var(--image-ratio)));
+}
+:is(.conv .col, .companion-stream-scroll) .img-gallery:not(.is-single) {
+  max-width: min(100%, calc(var(--message-image-width) + 64px));
+}
+:is(.conv .col, .companion-stream-scroll) .img-gallery.is-row[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+:is(.conv .col, .companion-stream-scroll) .img-gallery.is-row[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .m.user .img-gallery {
   justify-content: end;
@@ -1955,6 +2002,15 @@
   align-items: stretch;
   justify-content: center;
   animation: imgLbStageIn 240ms var(--ease-expo) both;
+}
+.img-lb-body[data-thumbnail] .preview-image {
+  transform-origin: 0 0;
+}
+.img-lightbox:not(.is-closing) .img-lb-body[data-thumbnail] {
+  animation: none;
+}
+.img-lightbox.is-closing .img-lb-body[data-thumbnail] {
+  animation: fade-out var(--motion-sheet-exit) var(--ease-standard) both;
 }
 .img-lb-wait {
   position: absolute;
@@ -2611,6 +2667,15 @@ body[data-img-lightbox="gallery"] .toast-host:not([data-placement="top"]) {
   align-items: center;
   gap: 8px;
   margin-top: 6px;
+}
+.tool-output-button[aria-busy="true"] {
+  position: relative;
+  > :first-child {
+    visibility: hidden;
+  }
+  > .spin {
+    position: absolute;
+  }
 }
 .user-msg-body {
   --user-fold-max: 600px;
@@ -3601,7 +3666,11 @@ body[data-img-lightbox="gallery"] .toast-host:not([data-placement="top"]) {
   white-space: nowrap;
 }
 /* Compact composer rest-state draft dot indicator */
-.composer[data-compact="auto"][data-has-draft="true"]:not([data-expanded], [data-morphing], [data-has-materials])
+.composer:where(:not(.companion-composer))[data-compact="auto"][data-has-draft="true"]:not(
+    [data-expanded],
+    [data-morphing],
+    [data-has-materials]
+  )
   .cbar
   .chip.icon[data-composer-add]::after {
   content: "";

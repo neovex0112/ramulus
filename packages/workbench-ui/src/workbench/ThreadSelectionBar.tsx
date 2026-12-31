@@ -150,20 +150,17 @@ function resolveQuoteProvenance(
 
   if (surface === "history") {
     const turnEl = startEl.closest<HTMLElement>("[data-hist-turn]");
-    const itemEl = startEl.closest<HTMLElement>("[data-hist-item]");
+    const itemEl = startEl.closest<HTMLElement>("[data-find-entry]");
     const turnId = turnEl?.dataset.histTurnId ?? null;
     const rawIdx = turnEl?.dataset.histTurn;
     const parsedIdx = rawIdx ? Number.parseInt(rawIdx, 10) : Number.NaN;
-    const role: "user" | "assistant" | null = itemEl?.classList.contains("is-user")
-      ? "user"
-      : itemEl?.classList.contains("is-assistant")
-        ? "assistant"
-        : null;
+    const role: "user" | "assistant" | null =
+      itemEl?.dataset.msgRole === "user" ? "user" : itemEl?.dataset.msgRole === "assistant" ? "assistant" : null;
     return {
       turnId,
       turnIndex: Number.isFinite(parsedIdx) && parsedIdx > 0 ? parsedIdx : null,
       role,
-      messageId: itemEl?.dataset.histItem ?? null,
+      messageId: itemEl?.dataset.findEntry ?? null,
     };
   }
 
@@ -216,6 +213,7 @@ export function ThreadSelectionBar({
 
   const cardModeRef = useRef(cardMode);
   cardModeRef.current = cardMode;
+  const hasSelection = active !== null;
   const inputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -308,6 +306,23 @@ export function ThreadSelectionBar({
       }, 90);
     };
 
+    scroller?.addEventListener("mouseup", scheduleImmediate);
+    scroller?.addEventListener("keyup", scheduleImmediate);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      scroller?.removeEventListener("mouseup", scheduleImmediate);
+      scroller?.removeEventListener("keyup", scheduleImmediate);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      if (selTimer) clearTimeout(selTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [disabled, scrollRef, syncSelection]);
+
+  // Reading the browser selection can flush layout. Only reposition an
+  // existing toolbar, never poll selection on a streaming scroll.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (disabled || !hasSelection || cardOpen || !scroller) return;
     const onScroll = () => {
       if (cardModeRef.current !== "none") return;
       const sel = window.getSelection();
@@ -332,19 +347,9 @@ export function ThreadSelectionBar({
       }
     };
 
-    scroller?.addEventListener("mouseup", scheduleImmediate);
-    scroller?.addEventListener("keyup", scheduleImmediate);
-    scroller?.addEventListener("scroll", onScroll, { passive: true });
-    document.addEventListener("selectionchange", onSelectionChange);
-    return () => {
-      scroller?.removeEventListener("mouseup", scheduleImmediate);
-      scroller?.removeEventListener("keyup", scheduleImmediate);
-      scroller?.removeEventListener("scroll", onScroll);
-      document.removeEventListener("selectionchange", onSelectionChange);
-      if (selTimer) clearTimeout(selTimer);
-      if (rafId !== null) cancelAnimationFrame(rafId);
-    };
-  }, [containerRef, disabled, scrollRef, syncSelection]);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [cardOpen, containerRef, disabled, hasSelection, scrollRef]);
 
   // Dismiss on outside pointerdown or Escape.
   useEffect(() => {

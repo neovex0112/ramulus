@@ -9,7 +9,7 @@ import { webPlatform } from "../../platform.ts";
 import type { ShellApi } from "../../shell/api.ts";
 import { ShellContext } from "../../shell/context.ts";
 import { createUiStore, UiContext } from "../../state/ui-store.ts";
-import { OverlayProvider, useOverlays } from "../../ui/overlays.tsx";
+import { OverlayLayer, OverlayProvider, useOverlays } from "../../ui/overlays.tsx";
 import { LibraryPage } from "../LibraryViews.tsx";
 import { ComposioLoginWizard } from "./ConnectorsPanel.tsx";
 import { MarketView } from "./MarketView.tsx";
@@ -27,6 +27,7 @@ it("keeps Market installs private to the current workspace and Agent and clears 
     return (
       <ShellContext.Provider value={api}>
         <MarketView nativeStatus={null} onAfterInstall={done} />
+        <OverlayLayer />
       </ShellContext.Provider>
     );
   }
@@ -51,7 +52,11 @@ it("keeps Market installs private to the current workspace and Agent and clears 
     const button = (await screen.findAllByRole("button", { name: "Install" }))[0];
     if (!button) throw Error("No fixture skills");
     fireEvent.click(button);
+    const review = await screen.findByRole("button", { name: "Install selected (1)" });
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(review);
     await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expect(install.mock.calls[0]?.[0].reviewVersions).toEqual(["fixture-review"]);
     expect(install.mock.calls[0]?.[0].targets).toEqual([{ executor: "codex", workspaceId: "w-main", mode: "enable" }]);
     const all = document.querySelector(".lib-mkt-targets .lib-pick-all");
     if (!all) throw Error("Missing selection control");
@@ -80,6 +85,7 @@ it("passes the selected plugin name when importing from a marketplace repository
     return (
       <ShellContext.Provider value={api}>
         <MarketView nativeStatus={null} onAfterInstall={vi.fn()} />
+        <OverlayLayer />
       </ShellContext.Provider>
     );
   }
@@ -101,11 +107,15 @@ it("passes the selected plugin name when importing from a marketplace repository
     await screen.findByRole("button", { name: /Agent SDK Dev/ });
     fireEvent.click(await screen.findByRole("button", { name: /Assign to all/ }));
     fireEvent.click((await screen.findAllByRole("button", { name: "Import plugin" }))[0]!);
+    const review = await screen.findByRole("button", { name: "Install selected (1)" });
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(review);
 
     await waitFor(() => expect(install).toHaveBeenCalledOnce());
     expect(install.mock.calls[0]?.[0]).toMatchObject({
       source: "anthropics/claude-plugins-official",
       names: ["agent-sdk-dev"],
+      reviewVersions: ["a".repeat(64)],
     });
   } finally {
     cleanup();
@@ -128,6 +138,7 @@ it("connects a Library gateway to the selected workspace Agent without adding Co
           close={vi.fn()}
           onConnected={vi.fn()}
         />
+        <OverlayLayer />
       </ShellContext.Provider>
     );
   }
@@ -177,6 +188,7 @@ it("continues Discover searches in Market and reveals the installed row in the o
     return (
       <ShellContext.Provider value={api}>
         <LibraryPage />
+        <OverlayLayer />
       </ShellContext.Provider>
     );
   }
@@ -217,6 +229,9 @@ it("continues Discover searches in Market and reveals the installed row in the o
     expect(Object.values(ui.getState().filter)).not.toContain("frontend");
     expect((screen.getByRole("searchbox", { name: /skills.sh/ }) as HTMLInputElement).value).toBe("frontend");
     fireEvent.click(await screen.findByRole("button", { name: "Install" }));
+    const review = await screen.findByRole("button", { name: "Install selected (1)" });
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(review);
     const installed = await screen.findByRole("button", { name: "In Library" });
     expect(skills.mock.calls.filter(([q]) => q === "frontend")).toHaveLength(1);
     expect(install.mock.calls[0]?.[0].targets).toEqual([{ workspaceId: "w-main", executor: "codex", mode: "enable" }]);
@@ -256,3 +271,76 @@ it("continues Discover searches in Market and reveals the installed row in the o
     client.dispose();
   }
 }, 20000);
+
+it("retries the same Skills page and ignores late pages after a new search", async () => {
+  const client = createFixtureClient({ script: false, latencyMs: 0 });
+  const [skill] = await client.librarySkillsMarket!();
+  if (!skill) throw new Error("Expected a fixture skill");
+  const page = (prefix: string) =>
+    Array.from({ length: 25 }, (_, index) => ({ ...skill, id: `${prefix}-${index}`, name: `${prefix}-${index}` }));
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const pages: number[] = [];
+  let signal: AbortSignal | undefined;
+  vi.spyOn(client, "librarySkillsMarket").mockImplementation(async (query, current, options) => {
+    if (query) return [{ ...skill, name: "fresh-result" }];
+    const index = options?.page ?? 0;
+    pages.push(index);
+    if (index === 0) return page("first");
+    if (pages.length === 2) throw new Error("Offline");
+    if (index === 1) return page("second");
+    signal = current;
+    await pending;
+    return page("late");
+  });
+  const store = createHostStore(client, { treeCacheKey: null });
+  const ui = createUiStore(null);
+  function Inner() {
+    const api = { ui, host: store, platform: webPlatform(), overlays: useOverlays() } as unknown as ShellApi;
+    return (
+      <ShellContext.Provider value={api}>
+        <MarketView nativeStatus={null} onAfterInstall={vi.fn()} />
+        <OverlayLayer />
+      </ShellContext.Provider>
+    );
+  }
+  try {
+    store.start();
+    await waitFor(() => expect(store.getState().connection).toBe("live"));
+    render(
+      <I18nProvider i18n={createI18n("en")}>
+        <HostProvider store={store}>
+          <UiContext.Provider value={ui}>
+            <OverlayProvider>
+              <Inner />
+            </OverlayProvider>
+          </UiContext.Provider>
+        </HostProvider>
+      </I18nProvider>,
+    );
+    const more = await screen.findByRole<HTMLButtonElement>("button", { name: "Load more" });
+    fireEvent.click(more);
+    await waitFor(() => expect(more.disabled).toBe(false));
+    expect(screen.getByText("first-0")).toBeTruthy();
+    fireEvent.click(more);
+    await screen.findByText("second-0");
+    expect(screen.getByText("first-0")).toBeTruthy();
+    expect(pages).toEqual([0, 1, 1]);
+    fireEvent.click(more);
+    await waitFor(() => expect(more.querySelector(".loading-dots")).toBeTruthy());
+    expect(pages.at(-1)).toBe(2);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "fresh" } });
+    expect(signal?.aborted).toBe(true);
+    await screen.findByText("fresh-result");
+    await act(async () => release());
+    expect(screen.queryByText("late-0")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  } finally {
+    release();
+    cleanup();
+    store.stop();
+    client.dispose();
+  }
+});

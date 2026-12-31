@@ -6,7 +6,7 @@
 // Acceptance environments deliberately run outside the shared verification-slot coordinator.
 
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { cleanupIsolatedComputerSockets, resolveIsolatedComputerSocketPaths } from "./accept-computer-sockets.ts";
 
 type AcceptMode = "dev-h5" | "prod-h5" | "host-only" | "desktop" | "multi-host";
 type SeedMode = "empty" | "workspace" | "git-worktree";
@@ -393,10 +394,10 @@ function allocateFreePort(reserved: ReadonlySet<number> = new Set()): Promise<nu
   });
 }
 
-function isPidAlive(pid: number | null | undefined): boolean {
-  if (!pid || pid <= 0) return false;
+function isPidAlive(pid: number | null | undefined, group = false): boolean {
+  if (!pid || pid <= 0 || (group && pid === 1)) return false;
   try {
-    process.kill(pid, 0);
+    process.kill(group ? -pid : pid, 0);
     return true;
   } catch {
     return false;
@@ -404,31 +405,23 @@ function isPidAlive(pid: number | null | undefined): boolean {
 }
 
 async function stopProcessGroup(pid: number | null | undefined, graceMs = 4_000): Promise<void> {
-  if (!isPidAlive(pid) || !pid) return;
+  if (!pid || pid <= 1 || !isPidAlive(pid)) return;
+  // A detached pnpm launcher can exit before Electron. Keep tracking the original group
+  // through both deadlines, even after its leader has gone.
+  const group = process.platform !== "win32" && isPidAlive(pid, true);
+  const running = () => isPidAlive(pid, group);
   const sendSignal = (sig: NodeJS.Signals) => {
-    if (process.platform === "win32") {
-      try {
-        process.kill(pid, sig);
-      } catch {
-        // Already exited.
-      }
-      return;
-    }
     try {
-      process.kill(-pid, sig);
-    } catch {
-      try {
-        process.kill(pid, sig);
-      } catch {
-        // Already exited.
-      }
+      process.kill(group ? -pid : pid, sig);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
   };
 
   sendSignal("SIGTERM");
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) return;
+    if (!running()) return;
     await delay(100);
   }
   if (process.platform === "win32") {
@@ -437,9 +430,10 @@ async function stopProcessGroup(pid: number | null | undefined, graceMs = 4_000)
     sendSignal("SIGKILL");
   }
   const killDeadline = Date.now() + 1_500;
-  while (Date.now() < killDeadline && isPidAlive(pid)) {
+  while (Date.now() < killDeadline && running()) {
     await delay(50);
   }
+  if (running()) throw new Error(`Acceptance process ${pid} did not stop`);
 }
 
 function readGitSourceInfo(): { repoRoot: string; gitHead: string | null; gitDirty: boolean } {
@@ -523,28 +517,6 @@ function buildInnerHostEnv(opts: {
     if (opts.computerBin) env.RAMULUS_COMPUTER_BIN = opts.computerBin;
   }
   return env;
-}
-
-function resolveIsolatedComputerSocketPaths(desktopDir: string): { socketPath: string; mediaSocketPath: string } {
-  if (process.platform === "win32") {
-    const hash = createHash("sha256").update(desktopDir).digest("hex").slice(0, 12);
-    return {
-      socketPath: `\\\\.\\pipe\\ramulus-computer-${hash}`,
-      mediaSocketPath: `\\\\.\\pipe\\ramulus-computer-media-${hash}`,
-    };
-  }
-  const directControl = join(desktopDir, "computer.sock");
-  const directMedia = join(desktopDir, "computer-media.sock");
-  if (Buffer.byteLength(directMedia, "utf8") <= 96) {
-    return { socketPath: directControl, mediaSocketPath: directMedia };
-  }
-  // macOS sockaddr_un.sun_path limit is 104 bytes; use `/tmp` (independent of TMPDIR)
-  // to match daemon-manager.ts & desktop/computer.ts across up and restart-host.
-  const hash = createHash("sha256").update(desktopDir).digest("hex").slice(0, 12);
-  return {
-    socketPath: join("/tmp", `rc-${hash}.sock`),
-    mediaSocketPath: join("/tmp", `rc-${hash}-m.sock`),
-  };
 }
 
 function buildInnerCliEnv(target: { homeDir: string; hostUrl: string; tmpDir: string }): NodeJS.ProcessEnv {
@@ -912,6 +884,9 @@ async function teardownState(state: AcceptEnvState, keepArtifacts: boolean): Pro
     stopProcessGroup(state.relay?.pid ?? state.pids.relay),
     stopProcessGroup(state.pids.watchdog, 1_000),
   ]);
+  if (state.computer === "isolated" && state.homeDir === join(state.rootDir, "home")) {
+    await cleanupIsolatedComputerSockets(state.homeDir, state.createdAt);
+  }
   if (!keepArtifacts) {
     rmSync(state.rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     return;

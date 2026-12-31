@@ -2,11 +2,11 @@
 // including through symbolic links. Protected metadata paths (.git) cannot be mutated through file APIs.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants, type Dirent } from "node:fs";
+import { type BigIntStats, constants, type Dirent } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { Readable } from "node:stream";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import {
   binaryFilePreview,
@@ -14,11 +14,16 @@ import {
   type FileCreateResult,
   type FileEntry,
   type FileRenameResult,
+  MAX_TEXT_PREVIEW_BYTES,
   MAX_WORKSPACE_DOWNLOAD_BYTES,
   normalizeRelativePath,
+  RELAY_FREE_AUTO_PREVIEW_MAX_BYTES,
   resumableBinarySuffix,
+  textFilePreviewKind,
   type WorkspaceTree,
 } from "@ramulus/core";
+import { isWindowsDeviceName, relativePathInside } from "../util/paths.ts";
+import { fileRangeBody } from "./file-range-body.ts";
 
 export class FileAccessError extends Error {
   readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 503;
@@ -73,8 +78,10 @@ function hashTextVersion(buf: Buffer): string {
   return `sha256:${createHash("sha256").update(buf).digest("hex").slice(0, 24)}`;
 }
 
-function statVersion(size: number, mtimeMs: number): string {
-  return `stat:${size}:${Math.trunc(mtimeMs)}`;
+function statIdentity(st: BigIntStats) {
+  const identity = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  const fingerprint = createHash("sha256").update(identity).digest("base64url");
+  return { etag: `W/"preview-${fingerprint}"`, version: `stat:${fingerprint}` };
 }
 
 export async function resolveInside(root: string, rel: string): Promise<{ root: string; abs: string; rel: string }> {
@@ -107,7 +114,16 @@ export async function resolveMutationTarget(
     throw new FileAccessError(404, "Workspace not found");
   });
   const segments = norm.split("/");
-  if (segments.some((seg) => seg === "\0" || seg.includes("\0"))) {
+  if (
+    process.platform === "win32" &&
+    segments.some(
+      (part) =>
+        isWindowsDeviceName(part) || /[<>:"|?*]|[. ]$/.test(part) || [...part].some((ch) => ch.charCodeAt(0) < 32),
+    )
+  ) {
+    throw new FileAccessError(400, "Invalid Windows file or folder name");
+  }
+  if (norm.includes("\0")) {
     throw new FileAccessError(400, "Path contains invalid characters");
   }
   // Walk existing ancestors to ensure no existing symlink redirects outside realRoot.
@@ -312,28 +328,58 @@ export async function openWorkspaceFile(root: string, rel: string) {
   return { fh, path, abs };
 }
 
-export async function readText(root: string, rel: string): Promise<FileContent> {
+/** Read exactly the bounded bytes requested from the authorized descriptor. Verify
+ * the same revision after the last read, before returning any bytes to the client. */
+async function readTextBytes(
+  fh: Awaited<ReturnType<typeof open>>,
+  length: number,
+  version?: string,
+  signal?: AbortSignal,
+) {
+  const bytes = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    signal?.throwIfAborted();
+    const { bytesRead } = await fh.read(bytes, offset, length - offset, offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  if (
+    offset !== length ||
+    (version !== undefined && statIdentity(await fh.stat({ bigint: true })).version !== version)
+  ) {
+    throw new FileAccessError(409, "File changed during preview", { code: "file_changed" });
+  }
+  signal?.throwIfAborted();
+  return bytes;
+}
+
+export async function readText(root: string, rel: string, options?: { textPreview?: boolean }): Promise<FileContent> {
   const { fh, path } = await openWorkspaceFile(root, rel);
   try {
-    const st = await fh.stat();
+    const st = await fh.stat({ bigint: true });
     if (!st.isFile()) throw new FileAccessError(400, "Not a file");
-    const len = Math.min(st.size, MAX_TEXT_BYTES);
-    const buf = Buffer.alloc(len);
-    let bytes = 0;
-    while (bytes < len) {
-      const { bytesRead } = await fh.read(buf, bytes, len - bytes, bytes);
-      if (!bytesRead) break;
-      bytes += bytesRead;
-    }
-    const slice = buf.subarray(0, bytes);
-    const binary = slice.subarray(0, Math.min(bytes, 8000)).includes(0);
-    const truncated = st.size > MAX_TEXT_BYTES;
+    const size = Number(st.size);
+    const truncated = size > MAX_TEXT_BYTES;
+    const includeTail =
+      truncated &&
+      options?.textPreview &&
+      size <= RELAY_FREE_AUTO_PREVIEW_MAX_BYTES &&
+      textFilePreviewKind(path) !== null;
+    const len = includeTail ? size : Math.min(size, MAX_TEXT_BYTES);
+    const version = truncated || options?.textPreview ? statIdentity(st).version : undefined;
+    const slice = await readTextBytes(fh, len, version);
+    const binary = slice.subarray(0, 8000).includes(0);
+    // Keep an incomplete UTF-8 character out of the prefix and finish it with bytes from this same read.
+    const decoder = new StringDecoder("utf8");
+    const text = binary ? null : truncated ? decoder.write(slice.subarray(0, MAX_TEXT_BYTES)) : slice.toString("utf8");
     return {
       path,
-      size: st.size,
-      text: binary ? null : slice.toString("utf8"),
+      size,
+      text,
+      ...(includeTail && !binary ? { previewTail: decoder.end(slice.subarray(MAX_TEXT_BYTES)) } : {}),
       truncated,
-      version: binary || truncated ? statVersion(st.size, st.mtimeMs) : hashTextVersion(slice),
+      version: binary || truncated ? (version ?? statIdentity(st).version) : hashTextVersion(slice),
     };
   } finally {
     await fh.close();
@@ -480,7 +526,7 @@ export async function renameEntry(root: string, fromRel: string, toRel: string):
     if (!st) throw new FileAccessError(404, "File or folder not found");
     return { from: source.rel, to: dest.rel, kind: st.isDirectory() ? "dir" : "file" };
   }
-  if (dest.rel.startsWith(`${source.rel}/`)) {
+  if (relativePathInside(source.abs, dest.abs)) {
     throw new FileAccessError(400, "Cannot move a folder into its own subdirectory");
   }
   const srcStat = await lstat(source.abs).catch(() => null);
@@ -490,10 +536,23 @@ export async function renameEntry(root: string, fromRel: string, toRel: string):
     if (!target || !isInside(source.root, target)) throw new FileAccessError(403, "Path cannot escape the workspace");
   }
   const dstStat = await lstat(dest.abs).catch(() => null);
-  if (dstStat)
-    throw new FileAccessError(409, "A file or folder with that name already exists at the destination", {
-      code: "already_exists",
-    });
+  if (dstStat) {
+    // On case-insensitive volumes both lookups resolve to one entry. Distinct
+    // hard links can also share an inode, so check the actual directory spelling.
+    const from = basename(source.abs);
+    const to = basename(dest.abs);
+    const sameEntry =
+      srcStat.dev === dstStat.dev &&
+      srcStat.ino === dstStat.ino &&
+      dirname(source.abs) === dirname(dest.abs) &&
+      from.toLowerCase() === to.toLowerCase();
+    const names = sameEntry ? await readdir(dirname(source.abs)) : [];
+    if (!names.includes(from) || names.includes(to)) {
+      throw new FileAccessError(409, "A file or folder with that name already exists at the destination", {
+        code: "already_exists",
+      });
+    }
+  }
 
   await ensureParentDirInside(dest.root, dest.abs);
   await rename(source.abs, dest.abs);
@@ -568,6 +627,7 @@ export function previewEtagMatches(ifNoneMatch: string | null | undefined, etag:
 }
 
 export interface OpenPreviewRangeOptions {
+  expectedVersion?: string;
   rangeHeader?: string | null;
   ifNoneMatch?: string | null;
   headOnly?: boolean;
@@ -615,9 +675,7 @@ export async function previewIdentity(fh: Awaited<ReturnType<typeof open>>, maxB
   const st = await fh.stat({ bigint: true });
   if (!st.isFile()) throw new FileAccessError(400, "Not a file");
   if (st.size > BigInt(maxBytes)) throw new FileAccessError(413, "File exceeds preview size limit");
-  const version = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-  const etag = `W/"preview-${createHash("sha256").update(version).digest("base64url")}"`;
-  return { size: Number(st.size), etag };
+  return { size: Number(st.size), ...statIdentity(st) };
 }
 
 /** Use the authorized handle and positional reads. A size bound prevents
@@ -660,7 +718,10 @@ export async function openPreviewRange(
   try {
     signal.throwIfAborted();
     const maxBytes = options.maxBytesOverride ?? format?.maxBytes ?? MAX_WORKSPACE_DOWNLOAD_BYTES;
-    const { size, etag } = await previewIdentity(fh, maxBytes);
+    const { size, etag, version } = await previewIdentity(fh, maxBytes);
+    if (options.expectedVersion !== undefined && options.expectedVersion !== version) {
+      throw new FileAccessError(409, "File changed during preview", { code: "file_changed" });
+    }
 
     if (options.ifNoneMatch && previewEtagMatches(options.ifNoneMatch, etag)) {
       return { status: 304, size, etag, mime: effectiveMime, body: null };
@@ -681,8 +742,7 @@ export async function openPreviewRange(
         options.wantReprDigest && resumableBinarySuffix(size, start, end)
           ? await previewReprDigest(fh, size, etag, signal)
           : undefined;
-      const stream = fh.createReadStream({ start, end, signal, autoClose: true });
-      const body = Readable.toWeb(stream) as ReadableStream<Uint8Array>;
+      const body = fileRangeBody(fh, start, end, signal);
       handoff = true;
       return {
         status: 206,
@@ -701,8 +761,19 @@ export async function openPreviewRange(
       return { status: 200, size, length: size, etag, mime: effectiveMime, body: null };
     }
     signal.throwIfAborted();
-    const stream = fh.createReadStream({ start: 0, end: size - 1, signal, autoClose: true });
-    const body = Readable.toWeb(stream) as ReadableStream<Uint8Array>;
+    // A slow network consumer must not pick up a later in-place edit after the version
+    // check. Snapshot only bounded text previews. Ordinary downloads and ranges stream.
+    if (options.expectedVersion !== undefined && size <= MAX_TEXT_PREVIEW_BYTES && textFilePreviewKind(rel)) {
+      const bytes = await readTextBytes(fh, size, version, signal);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      });
+      return { status: 200, size, length: size, etag, mime: effectiveMime, body };
+    }
+    const body = fileRangeBody(fh, 0, size - 1, signal);
     handoff = true;
     return { status: 200, size, length: size, etag, mime: effectiveMime, body };
   } finally {
@@ -961,6 +1032,7 @@ export async function readImageThumbnail(
   rel: string,
   signal: AbortSignal,
   maxEdge = 1280,
+  mode: "cached" | "ephemeral" = "cached",
 ): Promise<ImageThumbnailResult | null> {
   signal.throwIfAborted();
   const format = binaryFilePreview(rel);
@@ -980,7 +1052,10 @@ export async function readImageThumbnail(
     signal.throwIfAborted();
     const st = await fh.stat({ bigint: true });
     if (!st.isFile()) throw new FileAccessError(400, "Not a file");
-    if (st.size <= BigInt(THUMB_MIN_SOURCE_BYTES) || st.size > BigInt(THUMB_MAX_SOURCE_BYTES)) {
+    if (
+      st.size <= BigInt(mode === "cached" ? THUMB_MIN_SOURCE_BYTES : 4096) ||
+      st.size > BigInt(THUMB_MAX_SOURCE_BYTES)
+    ) {
       return null;
     }
     originalSize = Number(st.size);
@@ -999,6 +1074,17 @@ export async function readImageThumbnail(
     await fh.close().catch(() => {});
   }
 
+  // Private device previews must never outlive the emulator snapshot.
+  if (mode === "ephemeral") {
+    const edge = targetLongEdge;
+    return raceAbort(
+      withThumbSlot(() => {
+        signal.throwIfAborted();
+        return generateThumbnailFile(abs, originalSize, edge, outputFormat, "");
+      }),
+      signal,
+    );
+  }
   const hit = thumbCache.get(cacheKey);
   if (hit) {
     thumbCache.delete(cacheKey);

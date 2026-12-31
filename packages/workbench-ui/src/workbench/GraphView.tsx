@@ -2,6 +2,7 @@
 // Living organic topology canvas with Sugiyama-inspired layered layout, obstacle-avoiding
 // Bézier curves, animated signal flow, causal lineage spotlight, Tier-4 frosted glass HUDs,
 // interactive minimap, rich contextual Node Inspector, and hierarchical Task List fallback.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./graph-view.css";
 import "./orchestration-cards.css";
 import {
@@ -15,6 +16,7 @@ import {
   type GraphEdge,
   type GraphNodeSummary,
   type RoleArchetype,
+  unscopeIdentifier,
 } from "@ramulus/core";
 import {
   type CSSProperties,
@@ -29,19 +31,20 @@ import {
 } from "react";
 import { CompanionAvatar } from "../companion/CompanionAvatar.tsx";
 import { openCompanionViewTab } from "../companion/keys.ts";
-import { rawCompanionId, toCompanionRef } from "../companion/use-companion.ts";
+import { rawCompanionId } from "../companion/use-companion.ts";
 import { formatUserError } from "../errors.ts";
 import { runCommand, useEnsureDeferredSnapshot, useHostStore, useVisibleHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { BrandEmblem, ExecLogo, Icon } from "../icons.tsx";
+import { confirmLaunchFullAccess, permissionHostKey } from "../model/host-permission-settings.ts";
 import { useHostResource } from "../model/use-host-resource.ts";
 import { usePrefersReducedMotion } from "../model/use-resolved-theme.ts";
 import { useFormTier, useShell, useTabHidden } from "../shell/context.ts";
 import { getInputModality } from "../shell/environment.ts";
-import { isShellResizing } from "../shell/resize-phase.ts";
+import { isShellResizing, subscribeShellResizing } from "../shell/resize-phase.ts";
 import { Collapsible } from "../ui/Collapsible.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { useViewportZoomPan } from "../ui/use-viewport-zoom-pan.ts";
+import { useViewportZoomPan, type ViewportTransform } from "../ui/use-viewport-zoom-pan.ts";
 import { archetypeIcon, ROLE_ARCHETYPES } from "./DraftOrchPickers.tsx";
 import { GraphEdgePulse } from "./GraphEdgePulse.tsx";
 import {
@@ -77,15 +80,25 @@ import {
   type RoutedGraphEdge,
 } from "./model/delegation-graph.ts";
 import { openWorkspaceFile, openWorkspaceFileLink } from "./model/file-navigation.ts";
+import { OrchestrationDot, RunningSegment } from "./OrchestrationStatus.tsx";
 import { usePageHidden, useWindowInactive } from "./use-now.ts";
 
 const MIN_SCALE = 0.42;
 const MAX_SCALE = 2.2;
 const FLOATING_INSPECTOR_MIN_W = 860;
 const AUTO_TB_MAX_W = 760;
-const FLOATING_INSPECTOR_W = 332;
+const PHONE_MIN_INITIAL_SCALE = 0.86;
 const CONNECT_SNAP_MARGIN = 28;
 const CONNECT_DRAG_THRESHOLD = 6;
+
+function needsInspectorDetails(item: EnrichedGraphNode): boolean {
+  return (
+    item.openQuestions.length > 0 ||
+    item.displayStatus === "awaiting_approval" ||
+    item.displayStatus === "awaiting_question" ||
+    item.displayStatus === "failed"
+  );
+}
 
 interface ConnectDragState {
   pointerId: number;
@@ -441,7 +454,7 @@ function GraphFilterPopoverContent({
 }
 
 export function GraphView({ coordinationId, paneId }: { coordinationId: string; paneId?: string }) {
-  useEnsureDeferredSnapshot(true);
+  useEnsureDeferredSnapshot(true, "activity");
   const api = useShell();
   const host = useHostStore();
   const t = useT();
@@ -452,11 +465,12 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   const barRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const tappedNodeIdRef = useRef<string | null>(null);
-  const bgTapRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const nodeDragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const suppressNextNodeClickRef = useRef(false);
   const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const didInitialFitRef = useRef<string | null>(null);
+  const fitRef = useRef<{ graph: string; bounds: string } | null>(null);
+  const followFit = useRef(true);
+  const revealedSpace = useRef<{ id: string; width: number; height: number } | null>(null);
+  const autoPan = useRef<{ before: ViewportTransform; after: ViewportTransform } | null>(null);
   const connectCleanupRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
 
@@ -546,27 +560,6 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     return s.connection === "live";
   });
 
-  const canvasGesture = useViewportZoomPan({
-    minScale: MIN_SCALE,
-    maxScale: MAX_SCALE,
-    baseScale: 1,
-    doubleTapScale: 1.45,
-    allowPanAtBase: true,
-    onSingleTap: () => {
-      const hit = tappedNodeIdRef.current;
-      tappedNodeIdRef.current = null;
-      if (hit) {
-        setSelectedId(hit);
-        setInspectorOpen(true);
-      } else {
-        setSelectedId(null);
-        setHoveredId(null);
-        setInspectorOpen(false);
-        setDrawerExpanded(false);
-      }
-    },
-  });
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -632,7 +625,14 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     const workerById = new Map(matchingWorkers.map((w) => [w.workerId, w]));
     const delegationById = new Map(matchingDelegations.map((d) => [d.delegationId, d]));
 
-    const baseNodes: GraphNodeSummary[] = dag ? [...dag.nodes] : [];
+    const companionLabel = (name: string) => t("sel.target.companion", { name });
+    // Older Hosts include an English prefix on the workspace label for these nodes.
+    const prefix = "Companion: ";
+    const baseNodes: GraphNodeSummary[] = (dag?.nodes ?? []).map((node) =>
+      node.profile?.startsWith("companion-") && node.workspaceName?.startsWith(prefix)
+        ? { ...node, workspaceName: companionLabel(node.workspaceName.slice(prefix.length)) }
+        : node,
+    );
     const baseEdges: GraphEdge[] = dag ? [...dag.edges] : [];
     const existingIds = new Set(baseNodes.map((n) => n.id));
     const existingEdgeKeys = new Set(baseEdges.map((e) => `${e.from}->${e.to}:${e.kind}`));
@@ -696,7 +696,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
           hostId: companion?.hostId ?? hostInfo?.id ?? "local",
           hostName: hostInfo?.name ?? null,
           workspaceId: matter.companionId,
-          workspaceName: companion ? `Companion: ${companion.name}` : null,
+          workspaceName: companion ? companionLabel(companion.name) : null,
           branch: matter.slug,
           title: matter.title,
           profile: "companion-matter",
@@ -730,7 +730,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
           hostId: companion?.hostId ?? hostInfo?.id ?? "local",
           hostName: hostInfo?.name ?? null,
           workspaceId: worker.companionId,
-          workspaceName: companion ? `Companion: ${companion.name}` : null,
+          workspaceName: companion ? companionLabel(companion.name) : null,
           branch: worker.scratchRelDir,
           title: worker.title,
           profile: "companion-worker",
@@ -772,7 +772,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
           hostId: del.toCompanion.hostId,
           hostName: null,
           workspaceId: del.fromCompanion.companionId,
-          workspaceName: companion ? `Companion: ${companion.name}` : null,
+          workspaceName: companion ? companionLabel(companion.name) : null,
           branch: del.transportMode,
           title: del.title,
           profile: "companion-delegation",
@@ -848,6 +848,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     companionWorkersMap,
     companions,
     executors,
+    t,
   ]);
 
   const hasDag = Boolean(mergedDag && mergedDag.nodes.length);
@@ -856,17 +857,13 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     (nodeId: string) => {
       const meta = companionMetaByNodeId.get(nodeId);
       if (!meta) return;
-      api.ui.getState().set((s) => ({
-        ...(meta.companion ? { selectedCompanionRef: toCompanionRef(meta.companion) } : {}),
-        ...(meta.kind === "worker" || meta.kind === "delegation" ? { rtab: { ...s.rtab, companion: "activity" } } : {}),
-      }));
-      openCompanionViewTab(api, "matters", {
-        ...(meta.companion ? { companionId: meta.companion.companionId } : {}),
-        matterSlug: meta.matter?.slug ?? null,
+      api.requestCompanionPreview(() => {
+        openCompanionViewTab(api, "matters", {
+          ...(meta.companion ? { companionId: meta.companion.companionId } : {}),
+          matterSlug: meta.matter?.slug ?? null,
+        });
+        if (meta.kind === "worker" || meta.kind === "delegation") api.setRtab("activity");
       });
-      if (meta.kind === "worker" || meta.kind === "delegation") {
-        api.setRight(true);
-      }
     },
     [api, companionMetaByNodeId],
   );
@@ -893,10 +890,13 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   // Narrow split panes, portrait tablets, and phones flow top-to-bottom naturally;
   // wide landscape stages flow left-to-right.
   const isPortraitViewport = viewportSize.w > 0 && viewportSize.h > viewportSize.w * 1.08;
+  const mobile = tier === "mobile";
+  const phoneLandscape = mobile && stageWidth >= 560 && viewportSize.h < stageWidth;
   const orientation: GraphOrientation =
     userOrientation ??
-    ((stageWidth > 0 && stageWidth < AUTO_TB_MAX_W) || tier === "mobile" || isPortraitViewport ? "tb" : "lr");
-  const wideInspectorMode = stageWidth >= FLOATING_INSPECTOR_MIN_W;
+    (!phoneLandscape && ((stageWidth > 0 && stageWidth < AUTO_TB_MAX_W) || isPortraitViewport) ? "tb" : "lr");
+  const wideInspectorMode = stageWidth >= FLOATING_INSPECTOR_MIN_W || phoneLandscape;
+  const inspectorWidth = phoneLandscape ? Math.max(284, Math.round(stageWidth * 0.36)) : 336;
   const floatingInspectorVisible = wideInspectorMode && inspectorOpen && selectedId !== null;
 
   // Single unified ResizeObserver tracking both stage width (narrow list & inspector layout) and canvas viewport bounds.
@@ -906,10 +906,16 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     const stageEl = stageRef.current;
     const vpEl = viewportRef.current;
     if ((!stageEl && !vpEl) || typeof ResizeObserver === "undefined") return;
-    if (stageEl && stageEl.clientWidth > 0) setStageWidth(stageEl.clientWidth);
-    if (vpEl && vpEl.clientWidth > 0 && vpEl.clientHeight > 0) {
-      setViewportSize({ w: vpEl.clientWidth, h: vpEl.clientHeight });
-    }
+    const measure = () => {
+      if (stageEl && stageEl.clientWidth > 0) setStageWidth(stageEl.clientWidth);
+      if (vpEl && vpEl.clientWidth > 0 && vpEl.clientHeight > 0) {
+        setViewportSize({ w: vpEl.clientWidth, h: vpEl.clientHeight });
+      }
+    };
+    measure();
+    const unsubscribe = subscribeShellResizing((resizing) => {
+      if (!resizing) measure();
+    });
     const ro = new ResizeObserver((entries) => {
       if (isShellResizing()) return;
       for (const entry of entries) {
@@ -925,15 +931,67 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     });
     if (stageEl) ro.observe(stageEl);
     if (vpEl) ro.observe(vpEl);
-    return () => ro.disconnect();
+    return () => {
+      unsubscribe();
+      ro.disconnect();
+    };
   }, [hasDag, effectiveMode]);
 
-  const layout = useMemo(() => (graph ? layoutDelegationGraph(graph, orientation) : null), [graph, orientation]);
+  const layout = useMemo(
+    () =>
+      graph ? layoutDelegationGraph(graph, orientation, { compact: mobile, hideRedundantDelegations: true }) : null,
+    [graph, orientation, mobile],
+  );
 
   const selected: EnrichedGraphNode | null = useMemo(() => {
     if (!graph || !selectedId) return null;
     return graph.nodesById.get(selectedId) ?? null;
   }, [graph, selectedId]);
+
+  // The viewport captures pointer taps. Keyboard activation arrives via the node's click handler.
+  const selectCanvasNode = (id: string) => {
+    const item = graph?.nodesById.get(id);
+    if (!item) return;
+    if (tapConnect) {
+      setTapConnect(null);
+      if (tapConnect.validTargetIds.has(id) && item.node.assignmentId) {
+        void connectDependency(tapConnect.sourceAsgnId, item.node.assignmentId);
+        return;
+      }
+      if (tapConnect.sourceNodeId === id) return;
+    }
+    setSelectedId(id);
+    setInspectorOpen(true);
+    setDrawerExpanded(mobile ? inspectorOpen && selectedId === id : needsInspectorDetails(item));
+  };
+
+  const canvasGesture = useViewportZoomPan({
+    minScale: MIN_SCALE,
+    maxScale: MAX_SCALE,
+    baseScale: 1,
+    doubleTapScale: 1.45,
+    // A second tap on a selected phone card opens its details, even on a fast double tap.
+    ...(mobile && inspectorOpen ? { doubleTapMs: 0 } : {}),
+    allowPanAtBase: true,
+    // Includes pointer gestures, double taps, the wheel and explicit navigation via setTransform.
+    onChange: () => {
+      followFit.current = false;
+    },
+    onSingleTap: () => {
+      const hit = tappedNodeIdRef.current;
+      tappedNodeIdRef.current = null;
+      if (hit) {
+        selectCanvasNode(hit);
+      } else if (tapConnect) {
+        setTapConnect(null);
+      } else {
+        setSelectedId(null);
+        setHoveredId(null);
+        setInspectorOpen(false);
+        setDrawerExpanded(false);
+      }
+    },
+  });
 
   const presentArchetypes = useMemo(() => {
     if (!graph) return [] as RoleArchetype[];
@@ -1019,51 +1077,41 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   const fitToView = useCallback(
     (animate = true, overrideInspectorVisible?: boolean) => {
       if (!layout || viewportSize.w <= 0 || viewportSize.h <= 0) return;
+      autoPan.current = null;
       const insVisible = overrideInspectorVisible ?? floatingInspectorVisible;
-      const rightInset = insVisible ? FLOATING_INSPECTOR_W + 20 : 18;
-      const bottomInset = 56;
+      const edge = mobile ? 0 : 18;
+      // A phone preview can use the space below the graph without shrinking it.
+      const bottom = mobile && !phoneLandscape ? Math.min(168, Math.max(56, viewportSize.h - layout.height)) : 56;
       const next = computeFitTransform(layout, viewportSize.w, viewportSize.h, {
-        left: 18,
-        right: rightInset,
-        top: 18,
-        bottom: bottomInset,
+        left: edge,
+        right: insVisible ? inspectorWidth + 20 : edge,
+        top: edge,
+        bottom,
       });
+      // Start large graphs at a readable scale near the root. Explicit Fit still shows the overview.
+      if (mobile && !animate && next.scale < PHONE_MIN_INITIAL_SCALE) {
+        const root = layout.nodes.find((n) => n.item.isRoot) ?? layout.nodes[0];
+        if (root) {
+          next.scale = PHONE_MIN_INITIAL_SCALE;
+          next.x = orientation === "lr" ? 0 : Math.round(viewportSize.w / 2 - (root.x + root.w / 2) * next.scale);
+          next.y =
+            orientation === "tb" ? 0 : Math.round((viewportSize.h - bottom) / 2 - (root.y + root.h / 2) * next.scale);
+        }
+      }
       triggerCameraGlide(next, animate);
+      followFit.current = true;
     },
-    [layout, viewportSize.w, viewportSize.h, floatingInspectorVisible, triggerCameraGlide],
-  );
-
-  /** Gently glides camera ONLY if `nodeId` would be obscured behind the bottom sheet or off-screen. */
-  const ensureNodeVisibleAboveSheet = useCallback(
-    (nodeId: string) => {
-      if (!layout || viewportSize.w <= 0 || viewportSize.h <= 0) return;
-      const pos = layout.nodesById.get(nodeId);
-      if (!pos) return;
-      const tr = transformRef.current;
-      const s = tr.scale || 1;
-      const screenTop = pos.y * s + tr.y;
-      const screenBottom = (pos.y + pos.h) * s + tr.y;
-      const screenLeft = pos.x * s + tr.x;
-      const screenRight = (pos.x + pos.w) * s + tr.x;
-      const safeBottom = viewportSize.h * 0.56;
-      const pad = 16;
-      let nextX = tr.x;
-      let nextY = tr.y;
-      if (screenBottom > safeBottom) {
-        nextY -= screenBottom - safeBottom + 12;
-      } else if (screenTop < pad) {
-        nextY += pad - screenTop;
-      }
-      if (screenLeft < pad) {
-        nextX += pad - screenLeft;
-      } else if (screenRight > viewportSize.w - pad) {
-        nextX -= screenRight - (viewportSize.w - pad);
-      }
-      if (Math.abs(nextX - tr.x) > 3 || Math.abs(nextY - tr.y) > 3) {
-        triggerCameraGlide({ scale: s, x: Math.round(nextX), y: Math.round(nextY) }, true);
-      }
-    },
-    [layout, viewportSize.w, viewportSize.h, triggerCameraGlide],
+    [
+      layout,
+      viewportSize.w,
+      viewportSize.h,
+      floatingInspectorVisible,
+      inspectorWidth,
+      triggerCameraGlide,
+      mobile,
+      phoneLandscape,
+      orientation,
+    ],
   );
 
   const panToNode = useCallback(
@@ -1072,9 +1120,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       const pos = layout.nodesById.get(nodeId);
       if (!pos) return;
       const curScale = canvasGesture.transform.scale || 1;
-      const availW = floatingInspectorVisible
-        ? Math.max(240, viewportSize.w - FLOATING_INSPECTOR_W - 20)
-        : viewportSize.w;
+      const availW = floatingInspectorVisible ? Math.max(240, viewportSize.w - inspectorWidth - 20) : viewportSize.w;
       const sheetActive = sheetHint ?? (!wideInspectorMode && inspectorOpen);
       const targetCenterY = sheetActive ? Math.max(72, viewportSize.h * 0.27) : viewportSize.h / 2;
       const cx = pos.x + pos.w / 2;
@@ -1093,6 +1139,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       viewportSize.w,
       viewportSize.h,
       floatingInspectorVisible,
+      inspectorWidth,
       wideInspectorMode,
       inspectorOpen,
       canvasGesture.transform.scale,
@@ -1100,23 +1147,83 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     ],
   );
 
-  // Auto-fit synchronously before paint on initial DAG load, orientation change, or significant viewport aspect flip
+  // Follow the graph bounds until the user navigates. A new graph or layout direction starts a new view.
   useLayoutEffect(() => {
     if (effectiveMode !== "canvas" || !layout || viewportSize.w <= 0 || viewportSize.h <= 0 || isShellResizing())
       return;
-    const fitKey = `${coordinationId}:${orientation}:${layout.nodes.length}:${Math.round(viewportSize.w / 80)}:${Math.round(viewportSize.h / 80)}`;
-    if (didInitialFitRef.current !== fitKey) {
-      didInitialFitRef.current = fitKey;
+    const graph = `${coordinationId}:${orientation}:${layout.cardW}`;
+    const bounds = `${layout.width}:${layout.height}:${viewportSize.w}:${viewportSize.h}`;
+    const previous = fitRef.current;
+    fitRef.current = { graph, bounds };
+    if (previous?.graph !== graph || (followFit.current && previous.bounds !== bounds)) {
+      revealedSpace.current = null;
       fitToView(false);
     }
   }, [effectiveMode, layout, viewportSize.w, viewportSize.h, coordinationId, orientation, fitToView]);
 
-  // Native non-passive wheel listener: keep latest transform in a ref so 60-120fps pan/zoom never re-attaches listeners.
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const transformRef = useRef(canvasGesture.transform);
   transformRef.current = canvasGesture.transform;
+
+  // Recheck only when the selection or the available canvas changes. Panning and zooming
+  // remain under user control. Layout offsets ignore the inspector's entrance transform.
+  const inspectedId = effectiveMode === "canvas" && inspectorOpen ? selected?.id : null;
+  useLayoutEffect(() => {
+    // Undo only the movement needed to clear a phone preview. A manual pan,
+    // pinch or resize while inspecting a node must keep its own position.
+    const last = autoPan.current;
+    const current = transformRef.current;
+    if (last && (last.after.x !== current.x || last.after.y !== current.y || last.after.scale !== current.scale)) {
+      autoPan.current = null;
+    }
+    if (!inspectedId) {
+      revealedSpace.current = null;
+      if (mobile && autoPan.current) triggerCameraGlide(autoPan.current.before);
+      autoPan.current = null;
+      return;
+    }
+    // Reading details temporarily covers the graph. Keep the preview position for collapse.
+    if ((mobile && !wideInspectorMode && drawerExpanded) || typeof ResizeObserver === "undefined") return;
+    const panel = stageRef.current?.querySelector<HTMLElement>(".graph-inspector");
+    if (!panel || viewportSize.w <= 0 || viewportSize.h <= 0) return;
+    const observer = new ResizeObserver(() => {
+      if (panel.getAnimations?.().some((a) => a.id === "graph-sheet-resize")) return;
+      const pos = layoutRef.current?.nodesById.get(inspectedId);
+      if (!pos || !panel.offsetHeight) return;
+      const { scale, x, y } = transformRef.current;
+      const width = wideInspectorMode ? panel.offsetLeft : viewportSize.w;
+      const height = wideInspectorMode ? viewportSize.h : panel.offsetTop;
+      const previous = revealedSpace.current;
+      revealedSpace.current = { id: inspectedId, width, height };
+      const reveal = (offset: number, size: number, space: number, oldSpace: number | undefined) => {
+        const pad = 12;
+        // After selection, only correct a newly covered edge. Respect an intentional pan off canvas.
+        if (
+          previous?.id === inspectedId &&
+          oldSpace !== undefined &&
+          (space >= oldSpace || offset < 0 || offset + size > oldSpace)
+        )
+          return 0;
+        if (space < size + 2 * pad) return (space - size) / 2 - offset;
+        return Math.min(space - pad - size, Math.max(pad, offset)) - offset;
+      };
+      const dx = reveal(pos.x * scale + x, pos.w * scale, width, previous?.width);
+      const dy = reveal(pos.y * scale + y, pos.h * scale, height, previous?.height);
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        const after = { scale, x: Math.round(x + dx), y: Math.round(y + dy) };
+        if (mobile) autoPan.current = { before: autoPan.current?.before ?? transformRef.current, after };
+        triggerCameraGlide(after);
+      }
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [inspectedId, wideInspectorMode, viewportSize.w, viewportSize.h, triggerCameraGlide, mobile, drawerExpanded]);
+
+  // Keep the native non-passive wheel listener stable during pan/zoom.
   useEffect(() => {
     const el = viewportRef.current;
-    if (!el || effectiveMode !== "canvas") return;
+    if (!el || !hasDag || effectiveMode !== "canvas") return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       setCameraAnimating(false);
@@ -1138,7 +1245,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [effectiveMode, canvasGesture.zoomAt, canvasGesture.setTransform]);
+  }, [effectiveMode, canvasGesture.zoomAt, canvasGesture.setTransform, hasDag]);
 
   // Commands
   const runGraphCmd = useCallback(
@@ -1211,6 +1318,21 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
 
   const updateGraphNode = useCallback(
     async (input: UpdateGraphNodeInput): Promise<boolean> => {
+      if (input.permissionMode === "full") {
+        const target = liveAssignments?.find((a) => a.id === input.assignmentId);
+        if (!target) return false;
+        const workspaceId = target.targetWorkspaceId;
+        const pending = input.createWorktree === undefined ? target.pendingCreateWorktree : input.createWorktree;
+        if (
+          !(await confirmLaunchFullAccess(
+            api,
+            t,
+            permissionHostKey(host, { workspaceId }),
+            pending ? null : unscopeIdentifier(workspaceId),
+          ))
+        )
+          return false;
+      }
       setBusyAction(`update:${input.assignmentId}`);
       const res = await runCommand(host, "assignment.update", {
         assignmentId: input.assignmentId,
@@ -1231,7 +1353,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       refresh();
       return true;
     },
-    [api.overlays, host, refresh, t],
+    [api, host, liveAssignments, refresh, t],
   );
 
   const connectDependency = useCallback(
@@ -1290,6 +1412,16 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
           (n) => n.displayStatus === "pending_gate" && (n.assignment?.graphConfirmGate || n.node.graphConfirmGate),
         ),
       );
+      if (
+        input.permissionMode === "full" &&
+        !(await confirmLaunchFullAccess(
+          api,
+          t,
+          permissionHostKey(host, { workspaceId: targetWsId }),
+          input.createWorktree ? null : unscopeIdentifier(targetWsId),
+        ))
+      )
+        return false;
       setBusyAction("add-node");
       const nodeKey = `n-${Date.now().toString(36)}`;
       const res = await runCommand(host, "assignment.apply", {
@@ -1306,7 +1438,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
             ...(input.executor ? { executor: input.executor } : {}),
             model: null,
             effort: null,
-            permissionMode: input.permissionMode,
+            ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
             dependsOnKeys: input.dependsOn,
             gate: input.gate,
             context: {
@@ -1335,7 +1467,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       }
       return true;
     },
-    [api.overlays, coordinationId, graph, host, refresh, t, workspaces, wsId],
+    [api, coordinationId, graph, host, refresh, t, workspaces, wsId],
   );
 
   const openAddNodeOverlay = useCallback(
@@ -1384,8 +1516,6 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
 
   // Synchronous window-scoped pointer tracking for zero-lag drag-to-connect from pixel 1,
   // with automatic tap-to-connect fallback when clicking/tapping an output port cleanly.
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
   const connectDepRef = useRef(connectDependency);
   connectDepRef.current = connectDependency;
   const startConnectDrag = useCallback((initial: ConnectDragState) => {
@@ -1550,8 +1680,9 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
         const dest = api.ui.getState().dest === "companion" ? "companion" : "workbench";
         api.openTab(agentKey(agentId), { dest, beside: paneId ? { paneId } : true });
       },
-      onOpenFile: (targetWs, path, line) => {
+      onOpenFile: (targetWs, path, line, location) => {
         openWorkspaceFile(api, {
+          ...location,
           workspaceId: targetWs,
           path,
           ...(line !== undefined ? { line } : {}),
@@ -1577,8 +1708,13 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       onOpenWorkspace: (targetWsId) => {
         api.ui.getState().set(() => ({ ws: targetWsId }));
       },
-      onOpenLink: (url) => {
-        openWorkspaceFileLink(api, { href: url, beside: paneId ? { paneId } : true });
+      onOpenLink: (url, workspaceId) => {
+        openWorkspaceFileLink(api, {
+          href: url,
+          activeWorkspaceId: workspaceId,
+          activeWorkspacePath: api.host.getState().workspaces.find((w) => w.id === workspaceId)?.path,
+          beside: paneId ? { paneId } : true,
+        });
       },
       onApproveGate: approveGate,
       onReconcile: reconcileTask,
@@ -1647,9 +1783,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     const targetNode = graph.nodesById.get(targetId);
     setSelectedId(targetId);
     setInspectorOpen(true);
-    setDrawerExpanded(
-      Boolean(targetNode && (targetNode.openQuestions.length > 0 || targetNode.displayStatus === "awaiting_approval")),
-    );
+    setDrawerExpanded(Boolean(targetNode && needsInspectorDetails(targetNode)));
     if (effectiveMode === "canvas") panToNode(targetId, true);
     else focusListRow(targetId);
   }, [graph, blockerCursor, effectiveMode, panToNode, focusListRow]);
@@ -1677,7 +1811,8 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        (e.target as HTMLElement | null)?.isContentEditable
+        (e.target as HTMLElement | null)?.isContentEditable ||
+        (e.key !== "Escape" && e.target instanceof Element && e.target.closest(".graph-inspector"))
       ) {
         return;
       }
@@ -1702,7 +1837,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
         if (api.overlays.hasOverlay()) return;
         if (tapConnect) setTapConnect(null);
         else if (criticalSpotlight) setCriticalSpotlight(false);
-        else if (drawerExpanded) setDrawerExpanded(false);
+        else if (!wideInspectorMode && drawerExpanded) setDrawerExpanded(false);
         else if (inspectorOpen) {
           setInspectorOpen(false);
           setSelectedId(null);
@@ -1749,6 +1884,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       api.overlays,
       tapConnect,
       criticalSpotlight,
+      wideInspectorMode,
       drawerExpanded,
       inspectorOpen,
       layout,
@@ -1768,12 +1904,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
 
   // Loading / Error / Empty states
   if (loading && !mergedDag) {
-    return (
-      <div className="empty-note conv-loading" role="status">
-        <span className="spin" />
-        {t("conv.loading")}
-      </div>
-    );
+    return <SurfacePending />;
   }
 
   if (graphRes.error && !mergedDag) {
@@ -1855,27 +1986,18 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     return { dimmed, emphasized, inLineage };
   };
 
-  const sortedEdges = layout.edges
-    .filter((re) => {
-      // Omit visually redundant skip-layer `delegates` arcs when the downstream node already flows through explicit `depends_on` edges.
-      if (re.edge.kind === "delegates" && re.isSkipLayer) {
-        const target = graph.nodesById.get(re.edge.to);
-        if (target && target.dependencyIds.length > 0) return false;
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      const ca = classifyEdge(a);
-      const cb = classifyEdge(b);
-      const score = (re: RoutedGraphEdge, c: ReturnType<typeof classifyEdge>) =>
-        (c.dimmed ? 0 : 10) + (re.isSkipLayer ? 0 : 4) + (c.emphasized ? 20 : 0) + (re.edge.isCritical ? 6 : 0);
-      return score(a, ca) - score(b, cb);
-    });
+  const sortedEdges = [...layout.edges].sort((a, b) => {
+    const ca = classifyEdge(a);
+    const cb = classifyEdge(b);
+    const score = (re: RoutedGraphEdge, c: ReturnType<typeof classifyEdge>) =>
+      (c.dimmed ? 0 : 10) + (re.isSkipLayer ? 0 : 4) + (c.emphasized ? 20 : 0) + (re.edge.isCritical ? 6 : 0);
+    return score(a, ca) - score(b, cb);
+  });
 
   const compactBar = stageWidth > 0 && stageWidth < 460;
   const showGatesInBar =
     graph.acceptanceGates.length > 0 && !showLaunchGraphBtn && (stageWidth === 0 || stageWidth >= 560);
-  const sheetObstructingHud = !wideInspectorMode && inspectorOpen && Boolean(selected);
+  const sheetObstructingHud = (!wideInspectorMode || mobile) && inspectorOpen && Boolean(selected);
 
   const markerForEdge = (re: RoutedGraphEdge, dimmed: boolean, emphasized: boolean): string => {
     if (dimmed) return `url(#${markerUid}-dim)`;
@@ -1906,9 +2028,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                 {counts.done > 0 ? (
                   <span className="orch-progress-seg is-ok" style={{ flexGrow: counts.done }} />
                 ) : null}
-                {counts.running > 0 ? (
-                  <span className="orch-progress-seg is-run" style={{ flexGrow: counts.running }} />
-                ) : null}
+                {counts.running > 0 ? <RunningSegment count={counts.running} /> : null}
                 {counts.blocked > 0 ? (
                   <span className="orch-progress-seg is-att" style={{ flexGrow: counts.blocked }} />
                 ) : null}
@@ -1921,7 +2041,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               </span>
             ) : null}
             <span className="graph-progress-label num">
-              {compactBar
+              {compactBar && (!mobile || showLaunchGraphBtn)
                 ? `${counts.done}/${counts.total}`
                 : t("graph.progress", { done: counts.done, total: counts.total })}
             </span>
@@ -2008,10 +2128,11 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               disabled={busyAction !== null}
               aria-expanded={openPop === "addNode"}
               aria-haspopup="dialog"
+              aria-label={t("graph.addNode")}
               data-tip={t("graph.addNode")}
               onClick={(e) => openAddNodeOverlay(e.currentTarget)}
             >
-              <Icon name="plus" cls="xs" />
+              <Icon name="plus" cls={mobile ? "sm" : "xs"} />
               <span className="graph-bar-pill-lbl">{t("graph.addNode")}</span>
             </button>
           ) : null}
@@ -2055,7 +2176,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               );
             }}
           >
-            <Icon name="sliders" cls="xs" />
+            <Icon name="sliders" cls={mobile ? "sm" : "xs"} />
             <span className="graph-bar-pill-lbl">{t("dest.filter")}</span>
             {activeFilterCount > 0 ? <span className="graph-filter-badge num">{activeFilterCount}</span> : null}
           </button>
@@ -2094,7 +2215,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
         </div>
       ) : null}
 
-      <div className="graph-body">
+      <div className="graph-body" style={{ "--graph-inspector-width": `${inspectorWidth}px` } as CSSProperties}>
         {effectiveMode === "canvas" ? (
           <div
             data-gesture-lock="all"
@@ -2108,55 +2229,21 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               if (interactivePort) return;
               const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-graph-node-id]");
               const hud = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-                ".graph-hud, .graph-minimap, .graph-inspector, .graph-canvas-whisper",
+                ".graph-hud, .graph-minimap, .graph-canvas-whisper",
               );
               if (hud) return;
               if (getInputModality().keyboardMode !== "virtual") {
                 stageRef.current?.focus({ preventScroll: true });
               }
               tappedNodeIdRef.current = btn?.dataset.graphNodeId ?? null;
-              nodeDragRef.current = btn ? { x: e.clientX, y: e.clientY, moved: false } : null;
-              bgTapRef.current = !btn ? { x: e.clientX, y: e.clientY, moved: false } : null;
               suppressNextNodeClickRef.current = false;
               setCameraAnimating(false);
               canvasGesture.onPointerDown(e);
             }}
-            onPointerMove={(e) => {
-              const drag = nodeDragRef.current;
-              if (drag && !drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-                drag.moved = true;
-                tappedNodeIdRef.current = null;
-              }
-              const bg = bgTapRef.current;
-              if (bg && !bg.moved && Math.hypot(e.clientX - bg.x, e.clientY - bg.y) > 5) {
-                bg.moved = true;
-              }
-              canvasGesture.onPointerMove(e);
-            }}
-            onPointerUp={(e) => {
-              if (nodeDragRef.current?.moved) {
-                suppressNextNodeClickRef.current = true;
-                queueMicrotask(() => {
-                  suppressNextNodeClickRef.current = false;
-                });
-              }
-              if (bgTapRef.current && !bgTapRef.current.moved) {
-                if (tapConnect) {
-                  setTapConnect(null);
-                } else if (inspectorOpen) {
-                  setInspectorOpen(false);
-                  setDrawerExpanded(false);
-                  setSelectedId(null);
-                }
-              }
-              nodeDragRef.current = null;
-              bgTapRef.current = null;
-              canvasGesture.onPointerUp(e);
-            }}
+            onPointerMove={canvasGesture.onPointerMove}
+            onPointerUp={canvasGesture.onPointerUp}
             onPointerCancel={(e) => {
               tappedNodeIdRef.current = null;
-              nodeDragRef.current = null;
-              bgTapRef.current = null;
               suppressNextNodeClickRef.current = false;
               canvasGesture.onPointerCancel(e);
             }}
@@ -2325,7 +2412,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                   displayStatus === "pending_gate" &&
                   Boolean(item.assignment?.graphConfirmGate || node.graphConfirmGate);
                 const isUnlaunchedDraftNode = isEditableUnlaunchedNode(item);
-                const showNodeElapsed = !isUnlaunchedDraftNode && !(isRoot && displayStatus === "idle");
+                const showNodeElapsed = !mobile && !isUnlaunchedDraftNode && !(isRoot && displayStatus === "idle");
                 const canStartConnect = Boolean(
                   hasAnyEditableTarget &&
                     canBeDependencySource(item) &&
@@ -2345,6 +2432,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                     key={item.id}
                     type="button"
                     data-graph-node-id={item.id}
+                    aria-pressed={isSelected}
                     data-tone={tone}
                     data-staged={isConfirmGateNode ? "true" : undefined}
                     className={`graph-node${isRoot ? " is-root" : ""}${isSelected ? " is-selected" : ""}${isHovered ? " is-hovered" : ""}${inLineage ? " is-lineage" : ""}${softRecede ? " is-recede" : ""}${isCritical ? " is-crit" : ""}${isBlocked && !isConfirmGateNode ? " is-blocked" : ""}${isRunning ? " is-running" : ""}${node.offline ? " is-offline" : ""}${dimmed || isConnectDim ? " is-dim" : ""}${isConnectValid ? " is-connect-valid" : ""}${isConnectSnap ? " is-connect-snap" : ""}${isConnectSource ? " is-connect-src" : ""}`}
@@ -2358,39 +2446,23 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                       } as CSSProperties
                     }
                     onMouseEnter={() => {
+                      if (mobile) return;
                       setHoveredId(item.id);
                       if (node.agentId) {
                         void api.host.loadConversation(node.agentId, { silent: true, prefetch: true });
                       }
                     }}
                     onMouseLeave={() => setHoveredId((cur) => (cur === item.id ? null : cur))}
-                    onClick={() => {
-                      if (suppressNextNodeClickRef.current) {
-                        suppressNextNodeClickRef.current = false;
-                        return;
-                      }
-                      if (tapConnect) {
-                        if (tapConnect.validTargetIds.has(item.id) && node.assignmentId) {
-                          const srcAsgn = tapConnect.sourceAsgnId;
-                          const tgtAsgn = node.assignmentId;
-                          setTapConnect(null);
-                          void connectDependency(srcAsgn, tgtAsgn);
-                          return;
-                        }
-                        setTapConnect(null);
-                        if (tapConnect.sourceNodeId === item.id) return;
-                      }
+                    onClick={(event) => {
+                      // Pointer activation is owned by the viewport, including touch slop and pinch cancellation.
+                      if (event.detail > 0 || suppressNextNodeClickRef.current) return;
                       if (getInputModality().keyboardMode !== "virtual") {
                         stageRef.current?.focus({ preventScroll: true });
                       }
-                      setSelectedId(item.id);
-                      setInspectorOpen(true);
-                      setDrawerExpanded(item.openQuestions.length > 0 || displayStatus === "awaiting_approval");
-                      if (!wideInspectorMode) {
-                        ensureNodeVisibleAboveSheet(item.id);
-                      }
+                      selectCanvasNode(item.id);
                     }}
                     onDoubleClick={() => {
+                      if (mobile) return;
                       if (node.agentId) {
                         const dest = api.ui.getState().dest === "companion" ? "companion" : "workbench";
                         api.openTab(agentKey(node.agentId), {
@@ -2456,12 +2528,12 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                           <CompanionAvatar
                             appearance={companionMeta.companion?.appearance ?? DEFAULT_COMPANION_APPEARANCE}
                             state={isBlocked ? "waiting" : isRunning ? "running" : "idle"}
-                            size={24}
+                            size={mobile ? 18 : 24}
                           />
                         ) : (
                           <ExecLogo executor={node.executor} />
                         )}
-                        <span className={`orch-corner-dot is-${tone}${isRunning ? " is-pulse" : ""}`} />
+                        <OrchestrationDot tone={tone} running={isRunning} />
                       </span>
                       <div className="graph-node-title-wrap">
                         <span className="graph-node-title ell" title={node.title}>
@@ -2485,57 +2557,71 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                     </div>
 
                     {/* Band 2: Concise primary context (max 2 quiet tags + attention counts) */}
-                    <div className="graph-node-meta">
-                      {isRoot ? (
-                        <span className="graph-root-tag">
-                          <BrandEmblem size={10} variant="nav" />
-                          <span>{t("graph.rootBadge")}</span>
-                        </span>
-                      ) : companionMeta ? (
-                        <span className="orch-chip">
-                          <Icon name="companion" cls="xs" />
-                          <span>{t(companionProfileLabelKey(companionMeta.kind))}</span>
-                        </span>
-                      ) : node.profile ? (
-                        <span className="orch-chip mono">{node.profile}</span>
-                      ) : null}
-                      {node.scope === "cross-host" && node.hostName ? (
-                        <span className="orch-chip is-remote-host" title={node.hostName}>
-                          <Icon name="server" cls="xs" />
-                          <span>{node.hostName}</span>
-                        </span>
-                      ) : node.scope === "sibling-worktree" && node.branch ? (
-                        <span className="orch-chip mono is-worktree" title={node.branch}>
-                          <Icon name="branch" cls="xs" />
-                          <span>{node.branch}</span>
-                        </span>
-                      ) : null}
-                      {item.openQuestions.length > 0 ? (
-                        <span className="graph-mini-badge is-att" title={t("graph.inspector.openQuestion")}>
-                          <Icon name="comment" cls="xs" />
-                          <span className="num">{item.openQuestions.length}</span>
-                        </span>
-                      ) : null}
-                      {item.findingsCount > 0 ? (
-                        <span
-                          className={`graph-mini-badge${item.severeFindingsCount > 0 ? " is-err" : " is-muted"}`}
-                          title={t("orch.findings", { n: item.findingsCount })}
-                        >
-                          <Icon name="info" cls="xs" />
-                          <span className="num">{item.findingsCount}</span>
-                        </span>
-                      ) : null}
-                    </div>
+                    {!mobile ? (
+                      <div className="graph-node-meta">
+                        {isRoot ? (
+                          <span className="graph-root-tag">
+                            <BrandEmblem size={10} variant="nav" />
+                            <span>{t("graph.rootBadge")}</span>
+                          </span>
+                        ) : companionMeta ? (
+                          <span className="orch-chip">
+                            <Icon name="companion" cls="xs" />
+                            <span>{t(companionProfileLabelKey(companionMeta.kind))}</span>
+                          </span>
+                        ) : node.profile ? (
+                          <span className="orch-chip mono">{node.profile}</span>
+                        ) : null}
+                        {node.scope === "cross-host" && node.hostName ? (
+                          <span className="orch-chip is-remote-host" title={node.hostName}>
+                            <Icon name="server" cls="xs" />
+                            <span>{node.hostName}</span>
+                          </span>
+                        ) : node.scope === "sibling-worktree" && node.branch ? (
+                          <span className="orch-chip mono is-worktree" title={node.branch}>
+                            <Icon name="branch" cls="xs" />
+                            <span>{node.branch}</span>
+                          </span>
+                        ) : null}
+                        {item.openQuestions.length > 0 ? (
+                          <span className="graph-mini-badge is-att" title={t("graph.inspector.openQuestion")}>
+                            <Icon name="comment" cls="xs" />
+                            <span className="num">{item.openQuestions.length}</span>
+                          </span>
+                        ) : null}
+                        {item.findingsCount > 0 ? (
+                          <span
+                            className={`graph-mini-badge${item.severeFindingsCount > 0 ? " is-err" : " is-muted"}`}
+                            title={t("orch.findings", { n: item.findingsCount })}
+                          >
+                            <Icon name="info" cls="xs" />
+                            <span className="num">{item.findingsCount}</span>
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {/* Band 3: Grounded actionable whisper */}
-                    {insightCopy ? (
-                      <div className={`graph-node-foot is-${item.insightKind ?? "muted"}`}>
+                    {!mobile && insightCopy ? (
+                      <div
+                        className={`graph-node-foot is-${item.insightKind ?? "muted"}`}
+                        data-report-status={node.latestReportStatus ?? undefined}
+                      >
                         {item.insightKind === "question" ? (
                           <Icon name="comment" cls="xs" />
                         ) : item.insightKind === "blocker" || item.insightKind === "offline" ? (
                           <Icon name="shield" cls="xs" />
                         ) : item.insightKind === "report" ? (
-                          <Icon name="check" cls="xs" />
+                          <Icon
+                            name={
+                              node.latestReportStatus === "done"
+                                ? "check"
+                                : node.latestReportStatus === "failed"
+                                  ? "x"
+                                  : "info"
+                            }
+                            cls="xs"
+                          />
                         ) : null}
                         <span className="ell">{insightCopy}</span>
                       </div>
@@ -2566,7 +2652,10 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
             ) : null}
 
             {/* Compact Floating Bottom-Left Camera Pill (quietly yields when bottom sheet is open) */}
-            <div className={`graph-hud-stack${sheetObstructingHud ? " is-obstructed" : ""}`}>
+            <div
+              className={`graph-hud-stack${sheetObstructingHud ? " is-obstructed" : ""}`}
+              inert={sheetObstructingHud}
+            >
               {minimapEnabled ? (
                 <GraphMinimap
                   layout={layout}
@@ -2577,7 +2666,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                   onPanTo={(worldX, worldY) => {
                     const s = canvasGesture.transform.scale || 1;
                     const availW = floatingInspectorVisible
-                      ? Math.max(240, viewportSize.w - FLOATING_INSPECTOR_W - 20)
+                      ? Math.max(240, viewportSize.w - inspectorWidth - 20)
                       : viewportSize.w;
                     triggerCameraGlide(
                       {
@@ -2655,32 +2744,6 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                 ) : null}
               </div>
             </div>
-
-            {/* Contextual Frosted Glass Node Inspector — appears only when user selects a node */}
-            {inspectorOpen && selected ? (
-              <GraphInspectorPanel
-                item={selected}
-                graph={graph}
-                mode={wideInspectorMode ? "floating" : "sheet"}
-                expanded={wideInspectorMode ? true : drawerExpanded}
-                onToggleExpanded={() => {
-                  if (wideInspectorMode) {
-                    setInspectorOpen(false);
-                    setSelectedId(null);
-                    fitToView(true, false);
-                  } else {
-                    setDrawerExpanded((v) => !v);
-                  }
-                }}
-                onClose={() => {
-                  setInspectorOpen(false);
-                  setDrawerExpanded(false);
-                  setSelectedId(null);
-                  if (wideInspectorMode) fitToView(true, false);
-                }}
-                actions={inspectorActions}
-              />
-            ) : null}
           </div>
         ) : (
           /* Clean Hierarchical Task List with vertical tree guides & inline collapsible details */
@@ -2754,7 +2817,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                                   <ExecLogo executor={node.executor} />
                                 );
                               })()}
-                              <span className={`orch-corner-dot is-${tone}${isRunning ? " is-pulse" : ""}`} />
+                              <OrchestrationDot tone={tone} running={isRunning} />
                             </span>
                             <strong className="ell">{node.title}</strong>
                             <span className={`orch-pill is-${tone}`}>
@@ -2870,6 +2933,22 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
             )}
           </div>
         )}
+        {/* Keep the inspector outside the canvas pan/zoom and touch-action boundary. */}
+        {effectiveMode === "canvas" && inspectorOpen && selected ? (
+          <GraphInspectorPanel
+            item={selected}
+            graph={graph}
+            mode={wideInspectorMode ? "floating" : "sheet"}
+            expanded={drawerExpanded}
+            onToggleExpanded={() => setDrawerExpanded((v) => !v)}
+            onClose={() => {
+              setInspectorOpen(false);
+              setDrawerExpanded(false);
+              setSelectedId(null);
+            }}
+            actions={inspectorActions}
+          />
+        ) : null}
       </div>
     </div>
   );

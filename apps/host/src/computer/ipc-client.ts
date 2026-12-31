@@ -20,6 +20,7 @@ import {
   type ComputerTarget,
   type CursorPoseAction,
   decodeComputerFrameHeader,
+  type StudioCursorTarget,
   trimAndClampText,
 } from "@ramulus/core";
 
@@ -50,6 +51,8 @@ export interface DaemonMediaCapabilities {
   browserMedia: boolean;
   inputFastPath: boolean;
   relayMux: boolean;
+  relayMuxBridgeAuth?: boolean;
+  relayMuxProbe?: boolean;
 }
 
 export interface DaemonHelloInfo {
@@ -61,8 +64,12 @@ export interface DaemonHelloInfo {
   capabilities: {
     targetedRecording?: boolean;
     studioRecording?: boolean;
+    studioDisplayGeometry?: boolean;
+    studioMicrophoneSelection?: boolean;
     studioApplicationAudio?: boolean;
     studioCursorEvents?: boolean;
+    separateCursorTargets?: StudioCursorTarget[];
+    studioShortcutHints?: boolean;
     protectedRecording?: boolean;
     pointerShape: boolean;
     backgroundInput: boolean;
@@ -166,6 +173,26 @@ export interface DaemonMediaRelayStatusNotify {
   activeSessions: number;
   activeStreams: number;
   directMediaFramesForwarded: number;
+  /** Optional on-demand aggregates for the current native registration. */
+  egress?: {
+    devices: number;
+    sessions: number;
+    activeStreams: number;
+    queuedFrames: number;
+    queuedBytes: number;
+    peakQueuedBytes: number;
+    bulkInFlight: number;
+    deliveredBulkBytes: number;
+    bulkBytesPerMs: number;
+    reservedBulkBytes: number;
+    activeReaders: number;
+    dequeuedByTier: [number, number, number, number];
+    muxBytesByTier: [number, number, number, number];
+    fairnessGrants: number;
+    cancelledFrames: number;
+    overflowedSessions: number;
+    mediaDrops: number;
+  };
 }
 
 export interface DaemonPermissionsStatus {
@@ -256,6 +283,8 @@ export interface MediaPipeFrame {
   payload: Uint8Array;
 }
 
+export class IpcCallTimeout extends Error {}
+
 export class IpcRpcError extends Error {
   readonly code: number;
   readonly rpcCode: string | undefined;
@@ -334,6 +363,8 @@ function settingsToDaemonConfig(settings: ComputerSettings): Record<string, unkn
 }
 
 export interface DaemonPhysicalPreemptNotify {
+  kind?: "physical_preempt" | "emergency_stop";
+  leaseId?: string | null;
   sessionId?: string | null;
   targetId?: string | null;
   reason?: string;
@@ -766,7 +797,7 @@ export class PersistentIpcClient extends EventEmitter<PersistentIpcEvents> {
         } catch {
           // ignore
         }
-        reject(new Error(`Control RPC '${method}' timed out after ${effectiveTimeoutMs}ms`));
+        reject(new IpcCallTimeout(`Control RPC '${method}' timed out after ${effectiveTimeoutMs}ms`));
       }, effectiveTimeoutMs);
       timer.unref?.();
 
@@ -810,8 +841,11 @@ export class PersistentIpcClient extends EventEmitter<PersistentIpcEvents> {
 
   // ── Typed JSON-RPC helpers ──
 
-  hello(signal?: AbortSignal): Promise<DaemonHelloInfo> {
-    return this.call("daemon.hello", {}, signal);
+  async hello(signal?: AbortSignal): Promise<DaemonHelloInfo> {
+    const socket = this.controlSocket;
+    const hello = await this.call<DaemonHelloInfo>("daemon.hello", {}, signal);
+    if (socket && this.controlSocket === socket && this.isConnected()) this.cachedHello = hello;
+    return hello;
   }
 
   configure(settings: ComputerSettings, signal?: AbortSignal): Promise<unknown> {
@@ -1156,12 +1190,17 @@ export class PersistentIpcClient extends EventEmitter<PersistentIpcEvents> {
       registrationToken: string;
       privateKey: string;
       localHttpOrigin: string;
+      bridgeToken?: string;
       entitlementsJwt?: string | null;
       publicHooks?: Array<{ publicHookId: string; offlinePolicy: string }>;
     },
     signal?: AbortSignal,
   ): Promise<DaemonMediaRelayStatusNotify> {
     return this.call("media.relay.configure", params, signal);
+  }
+
+  mediaRelayProbe(timeoutMs: number, signal?: AbortSignal): Promise<{ acknowledged: boolean }> {
+    return this.call("media.relay.probe", { timeoutMs }, signal);
   }
 
   mediaRelayStatus(signal?: AbortSignal): Promise<DaemonMediaRelayStatusNotify> {

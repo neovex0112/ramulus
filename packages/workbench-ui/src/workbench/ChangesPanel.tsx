@@ -2,7 +2,9 @@
 // smart direct Commit dock) and inline Commits history (expandable recent commits with clickable file diffs).
 
 import { fileCopyItems } from "../model/entity-copy.ts";
-import { absoluteFilePath } from "../model/file-reference.ts";
+import { fileRevealItems } from "../model/file-reveal.ts";
+import { LoadMoreButton } from "../ui/LoadMoreButton.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./changes.css";
 import type {
   ChangedFile,
@@ -13,7 +15,6 @@ import type {
   WorkspaceCommitFile,
   WorkspaceCommits,
 } from "@ramulus/core";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   type CSSProperties,
   memo,
@@ -46,6 +47,7 @@ import { useSlidingThumb } from "../ui/use-sliding-thumb.ts";
 import { openAgentDraftWithContext, writeClipboardText } from "./actions.tsx";
 import { ChangeFileHoverPeek, CommitHoverPeek } from "./HoverPeeks.tsx";
 import { InspectorLoading } from "./InspectorLoading.tsx";
+import { InspectorTreeRows } from "./InspectorTreeRows.tsx";
 import { commitDiffKey, diffKey, diffTarget, fileKey } from "./keys.ts";
 import {
   HOVER_PREFETCH_DELAY_MS,
@@ -56,6 +58,7 @@ import {
 import { notifyWorkspaceFilesChanged } from "./model/file-sessions.ts";
 import { fileMentionToken } from "./model/mentions.ts";
 import { fileTransferMenu, workspaceFileSource } from "./rich/FileActions.tsx";
+import { useSidebarScroll } from "./use-sidebar-scroll.ts";
 
 const panelTabs = ["changes", "commits"] as const;
 type PanelTab = (typeof panelTabs)[number];
@@ -64,7 +67,6 @@ const noFiles: ChangedFile[] = [];
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 const MAX_VISUAL_DEPTH = 6;
 const VISUAL_GUIDE_LEVELS = [1, 2, 3, 4, 5, 6] as const;
-const CHANGES_VIRTUALIZE_THRESHOLD = 60;
 const FOCUS_THROTTLE_MS = 1_500;
 const POLL_ACTIVE_MS = 5_000;
 const POLL_IDLE_MS = 15_000;
@@ -399,21 +401,19 @@ export const ChangesPanel = memo(function ChangesPanel({
     s.agents.some((a) => a.workspaceId === ws && !a.archived && (a.state === "running" || a.state === "waiting")),
   );
   const activeTab: PanelTab = useUi((s) => s.changeTab[ws] ?? "changes");
-  const density = useUi((s) => s.prefs.typography.density);
-  const baseRowHeight = density === "compact" ? 29 : density === "comfortable" ? 37 : 33;
-  const rowHeight = pullEnabled ? Math.max(baseRowHeight, 46) : baseRowHeight;
   const commitDraftKey = `commit:${ws}`;
   const commitDraft = useUi((s) => s.drafts[commitDraftKey] ?? "");
   const folderPrefix = `changes:${ws}:`;
   const filterKey = `changes:${ws}`;
   const open = useOpenPrefix(folderPrefix);
   const query = useUi((s) => s.filter[filterKey] ?? "");
-  const deferredQuery = useDeferredValue(query);
+  const search = useDeferredValue(useMemo(() => ({ ws, query }), [ws, query]));
   const [commitQuery, setCommitQuery] = useState("");
   const deferredCommitQuery = useDeferredValue(commitQuery);
   const [expandedCommits, setExpandedCommits] = useState<Record<string, boolean>>({});
   const [extraCommits, setExtraCommits] = useState<WorkspaceCommit[]>([]);
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
+  const commitPage = useRef<AbortController | null>(null);
   const [loadingMoreCommits, setLoadingMoreCommits] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -435,24 +435,29 @@ export const ChangesPanel = memo(function ChangesPanel({
   const [committing, setCommitting] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
 
-  // Reset ephemeral workspace-local UI state in place when switching workspaces without remounting.
-  useEffect(() => {
+  const resetCommitPages = useCallback(() => {
+    commitPage.current?.abort();
+    commitPage.current = null;
+    setExtraCommits((previous) => (previous.length ? [] : previous));
+    setExtraHasMore(null);
+    setLoadingMoreCommits(false);
+  }, []);
+
+  // Discard old commit pages and pending actions before the new branch can paint.
+  useLayoutEffect(() => {
     if (prevWsRef.current === ws) return;
     prevWsRef.current = ws;
     manualRefreshIdRef.current = null;
     setCommitQuery("");
     setExpandedCommits({});
-    setExtraCommits([]);
-    setExtraHasMore(null);
-    setLoadingMoreCommits(false);
+    resetCommitPages();
     setErrorExpanded(false);
     setMenuRowKey(null);
     setRecheckingHost(false);
     setBusyKeys(new Set());
     setCommitting(false);
     setCommitError(null);
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [ws]);
+  }, [resetCommitPages, ws]);
 
   const canWrite =
     !workspace.unavailable &&
@@ -460,12 +465,11 @@ export const ChangesPanel = memo(function ChangesPanel({
     live &&
     (host.canWriteWorkspace ? host.canWriteWorkspace(ws) : true) &&
     Boolean(host.client.stageChanges);
-  const reveal = host.isLocalWorkspace?.(ws) === false ? undefined : api.platform.revealPath;
 
   const rawFiles = readData?.files ?? noFiles;
   const branch = readData?.branch ?? null;
-  const needle = deferredQuery.trim().toLowerCase();
-  const commitNeedle = deferredCommitQuery.trim().toLowerCase();
+  const needle = (search.ws === ws ? search.query : query).trim().toLowerCase();
+  const commitNeedle = commitQuery ? deferredCommitQuery.trim().toLowerCase() : "";
 
   const unifiedFiles = useMemo(() => unifyChanges(rawFiles), [rawFiles]);
   const stagedFiles = useMemo(
@@ -506,14 +510,13 @@ export const ChangesPanel = memo(function ChangesPanel({
 
   // Reset paginated extra commits whenever the first page reloads with fresh data.
   const firstPageHeadHash = commitsResource.data?.commits[0]?.hash ?? null;
-  const prevFirstPageRef = useRef<string | null>(firstPageHeadHash);
+  const prevFirstPageRef = useRef(firstPageHeadHash);
   useEffect(() => {
     if (prevFirstPageRef.current !== firstPageHeadHash) {
       prevFirstPageRef.current = firstPageHeadHash;
-      setExtraCommits([]);
-      setExtraHasMore(null);
+      resetCommitPages();
     }
-  }, [firstPageHeadHash]);
+  }, [firstPageHeadHash, resetCommitPages]);
 
   const allCommits = useMemo(() => {
     const base = commitsResource.data?.commits ?? [];
@@ -561,6 +564,7 @@ export const ChangesPanel = memo(function ChangesPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      commitPage.current?.abort();
     };
   }, []);
 
@@ -607,12 +611,14 @@ export const ChangesPanel = memo(function ChangesPanel({
     return () => clearInterval(timer);
   }, [activeTab, committing, hasActiveAgent, host, live, visible, workspace.unavailable, ws]);
 
-  // Scroll selected row into view smoothly.
-  useEffect(() => {
-    if (activeKey && visible) {
-      tree.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
-    }
-  }, [activeKey, visible]);
+  const savedTop = useSidebarScroll(
+    scrollRef,
+    ws,
+    activeTab,
+    activeTab === "changes" ? needle : commitNeedle,
+    visible,
+    "after-layout",
+  );
 
   // Auto-resize commit textarea before paint up to 4 lines (skip forced reflow on empty mount).
   useLayoutEffect(() => {
@@ -839,7 +845,6 @@ export const ChangesPanel = memo(function ChangesPanel({
 
   const buildFileMenuItems = useCallback(
     (file: UnifiedChangeFile, key: string): MenuItem[] => {
-      const fullPath = absoluteFilePath(ws, workspace.path, file.path);
       const items: MenuItem[] = [
         {
           label: t("tool.openDiff"),
@@ -906,14 +911,7 @@ export const ChangesPanel = memo(function ChangesPanel({
         ),
       );
       if (file.status !== "D") items.push(...fileTransferMenu(workspaceFileSource(api, ws, file.path)));
-      if (reveal && fullPath) {
-        items.push({
-          label: t("ws.reveal"),
-          icon: "revealFolder",
-          disabled: file.status === "D",
-          run: () => reveal(fullPath),
-        });
-      }
+      if (file.status !== "D") items.push(...fileRevealItems(api, ws, file.path));
       return items;
     },
     [
@@ -923,7 +921,6 @@ export const ChangesPanel = memo(function ChangesPanel({
       giveFileToAgent,
       openCurrentFile,
       openDiff,
-      reveal,
       splitCap.allowRow,
       splitCap.mode,
       stagePaths,
@@ -959,15 +956,25 @@ export const ChangesPanel = memo(function ChangesPanel({
     triggerHaptic(api.platform, api.ui, "light");
     lastAutoRefreshRef.current = Date.now();
     if (activeTab === "commits" && commitsAvailable) {
-      setExtraCommits([]);
-      setExtraHasMore(null);
+      resetCommitPages();
       void reloadFeedback.run(() => commitsResource.refresh(true));
       host.loadWorkspaceChanges(ws, { force: true, silent: true });
       return;
     }
     manualRefreshIdRef.current = reloadFeedback.begin();
     host.loadWorkspaceChanges(ws, { force: true });
-  }, [activeTab, api.platform, api.ui, commitsAvailable, commitsResource.refresh, host, live, reloadFeedback, ws]);
+  }, [
+    activeTab,
+    api.platform,
+    api.ui,
+    commitsAvailable,
+    commitsResource.refresh,
+    host,
+    live,
+    reloadFeedback,
+    resetCommitPages,
+    ws,
+  ]);
 
   const recheckHostAndRefresh = useCallback(async () => {
     if (recheckingHost) return;
@@ -984,20 +991,30 @@ export const ChangesPanel = memo(function ChangesPanel({
   }, [host.directory, recheckingHost, refresh, ws]);
 
   const loadMoreCommits = useCallback(async () => {
-    if (loadingMoreCommits || !live || !host.client.workspaceCommits) return;
+    if (commitPage.current || !live || !host.client.workspaceCommits) return;
+    const controller = new AbortController();
+    commitPage.current = controller;
+    const { signal } = controller;
     setLoadingMoreCommits(true);
     try {
-      const next = await host.client.workspaceCommits(ws, { limit: COMMITS_PAGE_SIZE, skip: allCommits.length });
-      if (!mountedRef.current) return;
+      const next = await host.client.workspaceCommits(
+        ws,
+        { limit: COMMITS_PAGE_SIZE, skip: allCommits.length },
+        signal,
+      );
+      if (signal.aborted) return;
       setExtraCommits((prev) => [...prev, ...next.commits]);
       setExtraHasMore(next.hasMore);
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
+      if (signal.aborted) return;
       api.overlays.toast(formatUserError(err, t), { kind: "err" });
     } finally {
-      if (mountedRef.current) setLoadingMoreCommits(false);
+      if (!signal.aborted) {
+        commitPage.current = null;
+        setLoadingMoreCommits(false);
+      }
     }
-  }, [allCommits.length, api.overlays, host.client, live, loadingMoreCommits, t, ws]);
+  }, [allCommits.length, api.overlays, host.client, live, t, ws]);
 
   const toggleCommitExpanded = useCallback((hash: string) => {
     setExpandedCommits((prev) => ({ ...prev, [hash]: !prev[hash] }));
@@ -1265,9 +1282,10 @@ export const ChangesPanel = memo(function ChangesPanel({
               }}
             >
               <ChangeTreeList
+                key={`${ws}:${needle}`}
+                savedTop={savedTop}
                 items={flatItems}
                 scrollRef={scrollRef}
-                rowHeight={rowHeight}
                 visible={visible}
                 needle={needle}
                 selectedPath={activeWorkingPath}
@@ -1507,10 +1525,14 @@ const ChangeDirRow = memo(function ChangeDirRow({
   );
 });
 
+function changeItemKey(item: FlatChangeItem) {
+  return item.kind === "file" ? item.file.path : item.key;
+}
+
 const ChangeTreeList = memo(function ChangeTreeList({
+  savedTop,
   items,
   scrollRef,
-  rowHeight,
   visible,
   needle,
   selectedPath,
@@ -1529,8 +1551,8 @@ const ChangeTreeList = memo(function ChangeTreeList({
   onOpenMenu,
 }: {
   items: readonly FlatChangeItem[];
+  savedTop: number;
   scrollRef: RefObject<HTMLDivElement | null>;
-  rowHeight: number;
   visible: boolean;
   needle: string;
   selectedPath: string | null;
@@ -1548,82 +1570,6 @@ const ChangeTreeList = memo(function ChangeTreeList({
   onDiscardFile: (file: UnifiedChangeFile, rowKey: string) => Promise<void>;
   onOpenMenu: (file: UnifiedChangeFile, rowKey: string, anchor: HTMLElement, point?: { x: number; y: number }) => void;
 }) {
-  const listRef = useRef<HTMLDivElement>(null);
-  const [scrollMargin, setScrollMargin] = useState(0);
-  const shouldVirtualize = items.length > CHANGES_VIRTUALIZE_THRESHOLD;
-  const activeVirtualize = shouldVirtualize && visible;
-
-  useLayoutEffect(() => {
-    if (!activeVirtualize) return;
-    const list = listRef.current;
-    const scroller = scrollRef.current;
-    if (!list || !scroller) return;
-    const measure = () => {
-      const next = Math.max(
-        0,
-        Math.round(list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop),
-      );
-      setScrollMargin((prev) => (Math.abs(prev - next) > 1 ? next : prev));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(scroller);
-    if (list.parentElement) ro.observe(list.parentElement);
-    return () => ro.disconnect();
-  }, [activeVirtualize, scrollRef]);
-
-  const virtualizer = useVirtualizer({
-    count: shouldVirtualize ? items.length : 0,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => rowHeight,
-    overscan: 12,
-    scrollMargin,
-    enabled: activeVirtualize,
-  });
-  const savedScrollTopRef = useRef(0);
-  const lastTotalSizeRef = useRef(0);
-  const prevVisibleRef = useRef(visible);
-  const liveTotalSize = virtualizer.getTotalSize();
-  if (visible && liveTotalSize > 0) lastTotalSizeRef.current = liveTotalSize;
-  const virtualTotalSize = visible ? liveTotalSize || lastTotalSizeRef.current : lastTotalSizeRef.current;
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !visible) return;
-    const onScroll = () => {
-      savedScrollTopRef.current = el.scrollTop;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, [scrollRef, visible]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure virtualized rows synchronously before paint on reveal or density change
-  useLayoutEffect(() => {
-    const wasVisible = prevVisibleRef.current;
-    prevVisibleRef.current = visible;
-    if (activeVirtualize) {
-      virtualizer.measure();
-      if (!wasVisible && scrollRef.current && savedScrollTopRef.current > 0) {
-        scrollRef.current.scrollTop = savedScrollTopRef.current;
-      }
-    }
-  }, [activeVirtualize, rowHeight, scrollRef, virtualizer, visible]);
-
-  const lastScrolledPathRef = useRef<string | null>(null);
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-  useEffect(() => {
-    if (!activeVirtualize || !selectedPath) {
-      lastScrolledPathRef.current = selectedPath;
-      return;
-    }
-    if (lastScrolledPathRef.current === selectedPath) return;
-    lastScrolledPathRef.current = selectedPath;
-    const idx = itemsRef.current.findIndex((item) => item.kind === "file" && item.file.path === selectedPath);
-    if (idx >= 0) virtualizer.scrollToIndex(idx, { align: "auto" });
-  }, [activeVirtualize, selectedPath, virtualizer]);
-
   const renderItem = (item: FlatChangeItem) => {
     if (item.kind === "directory") {
       return (
@@ -1670,28 +1616,16 @@ const ChangeTreeList = memo(function ChangeTreeList({
     );
   };
 
-  if (!shouldVirtualize) {
-    return <>{items.map(renderItem)}</>;
-  }
-
   return (
-    <div ref={listRef} className="ftree-virt" style={{ height: virtualTotalSize, position: "relative" }}>
-      {virtualizer.getVirtualItems().map((vRow) => {
-        const item = items[vRow.index];
-        if (!item) return null;
-        return (
-          <div
-            key={item.kind === "file" ? item.file.path : item.key}
-            data-index={vRow.index}
-            ref={virtualizer.measureElement}
-            className="ftree-virt-item"
-            style={{ transform: `translateY(${vRow.start - scrollMargin}px)` }}
-          >
-            {renderItem(item)}
-          </div>
-        );
-      })}
-    </div>
+    <InspectorTreeRows
+      savedTop={savedTop}
+      scrollRef={scrollRef}
+      visible={visible}
+      items={items}
+      itemKey={changeItemKey}
+      renderItem={renderItem}
+      revealPath={selectedPath}
+    />
   );
 });
 
@@ -2104,10 +2038,13 @@ function CommitsTabContent({
       </ul>
       {hasMore && !needle ? (
         <div className="ccomm-more">
-          <button type="button" className="btn sm ghost" disabled={loadingMore || !live} onClick={onLoadMore}>
-            {loadingMore ? <span className="spin" /> : null}
-            <span>{t("changes.commitsLoadMore")}</span>
-          </button>
+          <LoadMoreButton
+            className="sm ghost"
+            pending={loadingMore}
+            disabled={!live}
+            label={t("changes.commitsLoadMore")}
+            onClick={onLoadMore}
+          />
         </div>
       ) : null}
     </div>
@@ -2236,8 +2173,7 @@ const CommitListRow = memo(function CommitListRow({
         <div className="ccomm-body">
           {detail.loading && !detail.data ? (
             <div className="ccomm-loading">
-              <span className="spin" />
-              <span>{t("changes.loading")}</span>
+              <SurfacePending variant="lines" labelKey="changes.loading" />
             </div>
           ) : detail.error && !detail.data ? (
             <div className="ccomm-err">

@@ -61,6 +61,8 @@ describe("shortcuts model", () => {
       { kind: "key", text: "⌘", mod: true, symbol: true },
       { kind: "key", text: "9" },
     ]);
+    expect(parseKbdParts("⌘1 - ⌘9")).toEqual(parseKbdParts("⌘1-⌘9"));
+    expect(parseKbdParts("⌘-–⌘+")).toContainEqual({ kind: "sep", text: "–" });
     expect(parseKbdParts("↵ 排队 · ⌘↵ 引导")).toEqual([
       { kind: "key", text: "↵", symbol: true },
       { kind: "label", text: "排队" },
@@ -155,16 +157,25 @@ describe("shortcuts model", () => {
     expect(resolveShortcutEvent({ ...event, key: "h" }, null, options)).toBe("browser-history");
   });
 
-  it.each([true, false])("keeps cycling effort local to the composer and rebindable (mac=%s)", (mac) => {
+  it.each([true, false])("keeps effort shortcuts local to the composer and rebindable (mac=%s)", (mac) => {
     const options = { mac, scopes: ["conversation"] } as const;
-    const event = { key: mac ? "Dead" : "e", code: "KeyE", metaKey: mac, ctrlKey: !mac, altKey: true, shiftKey: false };
-    expect(resolveShortcutEvent(event, null, mac)).toBeNull();
-    expect(resolveShortcutEvent(event, null, options)).toBe("cycle-effort");
-    const custom = setShortcutChords(defaultShortcutPrefs(), "cycle-effort", ["F8"]);
-    expect(resolveShortcutEvent(event, custom, options)).toBeNull();
-    const rebound = { ...event, key: "F8", code: "F8", altKey: false, metaKey: false, ctrlKey: false };
-    expect(resolveShortcutEvent(rebound, custom, options)).toBe("cycle-effort");
-    expect(resolveShortcutEvent(rebound, setShortcutChords(custom, "cycle-effort", []), options)).toBeNull();
+    const modifiers = { metaKey: mac, ctrlKey: !mac, altKey: true, shiftKey: false };
+    const legacy = sanitizeShortcutPrefs({ bindings: { "cycle-effort": ["F8"] } }, mac);
+    expect(legacy.bindings).toEqual({});
+    expect(resolveShortcutEvent({ key: mac ? "Dead" : "e", code: "KeyE", ...modifiers }, null, options)).toBeNull();
+    for (const [id, key] of [
+      ["increase-effort", "ArrowUp"],
+      ["decrease-effort", "ArrowDown"],
+    ] as const) {
+      const event = { key, code: key, ...modifiers };
+      expect(resolveShortcutEvent(event, null, mac)).toBeNull();
+      expect(resolveShortcutEvent(event, null, options)).toBe(id);
+      const custom = setShortcutChords(defaultShortcutPrefs(), id, ["F8"]);
+      expect(resolveShortcutEvent(event, custom, options)).toBeNull();
+      const rebound = { ...event, key: "F8", code: "F8", altKey: false, metaKey: false, ctrlKey: false };
+      expect(resolveShortcutEvent(rebound, custom, options)).toBe(id);
+      expect(resolveShortcutEvent(rebound, setShortcutChords(custom, id, []), options)).toBeNull();
+    }
   });
 
   it.each([
@@ -217,6 +228,25 @@ describe("shortcuts model", () => {
         expect(reservedChordKind(chord, { isWeb: true, mac })).toBe("web");
       }
     }
+  });
+
+  it.each([true, false])("separates Agent, terminal and browser creation across presets (mac %s)", (mac) => {
+    const key = { key: "t", code: "KeyT", metaKey: mac, ctrlKey: !mac, altKey: false, shiftKey: false };
+    const browser = { ...key, key: mac ? "†" : "t", altKey: true };
+    expect(resolveShortcutEvent(key, null, mac)).toBe("new-agent");
+    expect(resolveShortcutEvent({ ...key, shiftKey: true }, null, mac)).toBe("new-terminal");
+    expect(resolveShortcutEvent(browser, null, mac)).toBe("new-browser");
+    const web = applyShortcutPreset(defaultShortcutPrefs(), "web-safe");
+    expect(resolveShortcutEvent(browser, web, mac)).toBe("new-agent");
+    expect(resolveShortcutEvent({ ...browser, key: "/", code: "Slash" }, web, mac)).toBe("new-browser");
+    const legacy = { ...web.bindings };
+    delete legacy["new-browser"];
+    expect(sanitizeShortcutPrefs({ bindings: legacy }, mac)).toEqual(web);
+    expect(sanitizeShortcutPrefs({ bindings: { ...legacy, "new-browser": [] } }, mac).bindings["new-browser"]).toEqual(
+      [],
+    );
+    const custom = sanitizeShortcutPrefs({ bindings: { "quick-open": ["⌥⌘T"] } }, mac);
+    expect(resolveShortcutEvent(browser, custom, mac)).toBe("quick-open");
   });
 
   it("keeps Web-Safe tab keys inside the page and respects existing customizations", () => {

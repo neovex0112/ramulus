@@ -27,7 +27,58 @@ describe("AuthResolver credential binding priority", () => {
     const vault = new SecretVault(dir, "host_test", repo, { RAMULUS_VAULT_FILE_ONLY: "1" });
     cleanups.push(() => vault.close());
     const resolver = new AuthResolver(repo, vault);
+    expect(() =>
+      resolver.resolveForTarget(
+        {
+          workspaceId: "ws_1",
+          executor: "codex",
+          authBindingOverride: { kind: "isolated_profile", profileId: "deleted-profile" },
+        },
+        null,
+      ),
+    ).toThrow(/isolated account/);
+    for (const authBindingOverride of [
+      { kind: "native_account", accountId: "backup" },
+      { kind: "host_credential", credentialId: "deleted-credential" },
+      { kind: "account_pool", poolId: "deleted-pool" },
+    ] as const) {
+      expect(() =>
+        resolver.resolveForTarget({ workspaceId: "ws_1", executor: "codex", authBindingOverride }, null),
+      ).toThrow();
+    }
+    resolver.setNativePinResolver(
+      () => (target) =>
+        target.accountId === "backup" && target.workspaceAccountId === "team"
+          ? { env: { TEST_ACCOUNT: "backup" }, extraArgs: ["--team"] }
+          : null,
+    );
+    const pin = { kind: "native_account", accountId: "backup", workspaceAccountId: "team" } as const;
+    expect(
+      resolver.resolveForTarget({ workspaceId: "ws_1", executor: "codex", authBindingOverride: pin }, null),
+    ).toMatchObject({ env: { TEST_ACCOUNT: "backup" }, extraArgs: ["--team"] });
+    expect(() =>
+      resolver.resolveForTarget(
+        { workspaceId: "ws_1", executor: "codex", authBindingOverride: { ...pin, workspaceAccountId: "other" } },
+        null,
+      ),
+    ).toThrow(/Cannot pin/);
 
+    expect(() =>
+      resolver.resolveForTarget(
+        {
+          workspaceId: "ws_1",
+          executor: "codex",
+          authBindingOverride: { kind: "host_credential", credentialId: "deleted" },
+        },
+        null,
+      ),
+    ).toThrow(/credential is unavailable/);
+    expect(() =>
+      resolver.resolveForTarget(
+        { workspaceId: "ws_1", executor: "codex", authBindingOverride: { kind: "account_pool", poolId: "deleted" } },
+        null,
+      ),
+    ).toThrow(/account pool is unavailable/);
     const now = Date.now();
     repo.write(() => {
       repo.saveProject({ id: "p_1", name: "Demo", personal: false, createdAt: now });
@@ -74,7 +125,27 @@ describe("AuthResolver credential binding priority", () => {
     expect(launch.env.OPENAI_API_KEY).toBe("sk-b-12345678");
     expect(launch.env.OPENAI_BASE_URL).toBe("https://gateway-b.example/v1");
     expect(launch.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(() =>
+      resolver.resolveForTarget(
+        {
+          workspaceId: "ws_1",
+          executor: "codex",
+          authBindingOverride: { kind: "host_credential", credentialId: credB.id, expectedRevision: "stale" },
+        },
+        null,
+      ),
+    ).toThrow(/configuration changed/);
     expect(credA.usedBy).toEqual([]);
+    expect(() =>
+      resolver.resolveForTarget(
+        {
+          workspaceId: "ws_1",
+          executor: "codex",
+          authBindingOverride: { kind: "host_credential", credentialId: credA.id },
+        },
+        null,
+      ),
+    ).toThrow(/does not support/);
   });
 
   it("routes gateway credentials by explicit executor protocol before provider fallback, including openai-compatible and goose", () => {
@@ -641,6 +712,21 @@ describe("AuthResolver credential binding priority", () => {
     expect(verified.ok).toBe(true);
     expect(verified.models).toEqual(["glm-4.5"]);
     expect(seenPaths).toEqual(["/api/paas/v4/models"]);
+  });
+
+  it("watches agy login changes in the selected profile, including its legacy credentials", () => {
+    const home = join(tmpdir(), "host-home");
+    const profile = join(tmpdir(), "isolated-home");
+    const app = join(profile, "antigravity-cli");
+    const paths = nativeAuthWatchPaths("agy", { HOME: home, USERPROFILE: home, ANTIGRAVITY_APP_DATA_DIR: app }, [
+      "--gemini-dir",
+      profile,
+      "--app-data-dir",
+      "antigravity-cli",
+    ]);
+    expect(paths).toContain(join(app, "antigravity-oauth-token"));
+    expect(paths).toContain(join(profile, "oauth_creds.json"));
+    expect(paths).not.toContain(join(home, ".gemini", "oauth_creds.json"));
   });
 
   it("watches Kiro data.sqlite3 and native CodeBuddy shared OAuth directory in nativeAuthWatchPaths", () => {

@@ -54,6 +54,7 @@ import {
   readJournal,
   readJson,
   readListenOverride,
+  requestSupervisor as request,
   rotateLogFileIfOversized,
   serviceDir,
   serviceId,
@@ -504,10 +505,11 @@ export function createLocalHostControl(
     }
   }
 
-  async function stopManagedSupervisor(expected?: Discovery): Promise<boolean> {
+  async function stopManagedSupervisor(expected?: Discovery | null): Promise<boolean> {
     if (stoppingSupervisor) return false;
     const found = readRawDiscovery();
     // An async status/idle check can race another client replacing the supervisor.
+    if (expected === null && found) return false;
     if (
       expected &&
       (found?.pid !== expected.pid || found.token !== expected.token || found.target !== expected.target)
@@ -549,20 +551,6 @@ export function createLocalHostControl(
 
   // Accommodate the candidate's bounded 15s database check, idle handshake and final observation.
   const replacementReviewTimeout = 23_000;
-  async function request<T>(found: Discovery, path: string, body?: unknown, timeout = 2500): Promise<T> {
-    const response = await fetch(found.baseUrl + path, {
-      redirect: "error",
-      signal: AbortSignal.timeout(timeout),
-      headers: { authorization: `Bearer ${found.token}`, "content-type": "application/json" },
-      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      const message = result && typeof result === "object" && "error" in result ? result.error : null;
-      throw new Error(typeof message === "string" ? message : "Local Host service request failed");
-    }
-    return result as T;
-  }
 
   async function startSupervisor() {
     const existing = discovery();
@@ -1345,8 +1333,23 @@ export function createLocalHostControl(
         };
       }
 
-      // strategy === "reset_and_start" (strictly scoped to this product home)
-      const stopped = await stopManagedSupervisor();
+      // A reset button can outlive the outage. Recheck before interrupting a
+      // managed process, even if an earlier diagnostics request is still in flight.
+      const expected = readRawDiscovery();
+      const current = await readStatusUncached(false);
+      if (!current.diagnostics?.recoveryOptions.some((option) => option.strategy === strategy)) {
+        const connected = current.state === "running" && current.connection === "connected";
+        return {
+          ok: connected,
+          strategy,
+          baseUrl: config.baseUrl,
+          previousBaseUrl,
+          operation: null,
+          status: current,
+          message: connected ? null : (current.diagnostics?.summary ?? current.message),
+        };
+      }
+      const stopped = await stopManagedSupervisor(expected);
       if (!stopped) {
         const status = await readStatusInternal(true);
         return {

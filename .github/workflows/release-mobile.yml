@@ -100,6 +100,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BRANCH: ${{ github.ref_name }}
         run: node scripts/ci/release.mjs
+      - name: Allow build-only capacity recovery
+        if: ${{ !inputs.upload_testflight && !inputs.attach_to_draft }}
+        run: echo "This request does not upload to TestFlight or update a Draft."
       - name: Resolve unified mobile version
         id: version
         env:
@@ -279,7 +282,8 @@ jobs:
             exit 1
           fi
           if [ "${ANDROID_SIGNING_READY}" = "true" ]; then
-            "${GRADLE_CMD}" assembleRelease bundleRelease --no-daemon
+            "${GRADLE_CMD}" bundleRelease --no-daemon
+            "${GRADLE_CMD}" assembleRelease -PramulusDirectApk=true --no-daemon
           else
             echo "::notice::Building debug and unsigned release APKs (unsigned fallback mode)."
             "${GRADLE_CMD}" assembleDebug assembleRelease --no-daemon
@@ -340,8 +344,16 @@ jobs:
     needs: web-bundle
     if: inputs.platform == 'all' || inputs.platform == 'ios'
     runs-on: macos-15
+    # The runner's default Xcode 16.4 still builds archives with the iOS 18.5 SDK.
+    env: &ios_toolchain
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 45
     steps:
+      - name: Report the iOS release toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -496,6 +508,21 @@ jobs:
           fi
           node scripts/verify-package.mjs "${APP}"
 
+      - name: Check the App Store SDK in the signed archive
+        if: env.IOS_SIGNING_READY == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/ios-out/Ramulus.xcarchive/Products/Applications/App.app"
+          for bundle in "$app" "$app/PlugIns/ShareExtension.appex"; do
+            sdk=$(plutil -extract DTSDKName raw -o - "$bundle/Info.plist")
+            echo "$(basename "$bundle") was built with $sdk"
+            if [[ ! "$sdk" =~ ^iphoneos([0-9]+)(\.[0-9]+)*$ ]] || (( BASH_REMATCH[1] < 26 )); then
+              echo "::error::$(basename "$bundle") requires the iOS 26 SDK or later for App Store Connect."
+              exit 1
+            fi
+          done
+
       - name: Export requested TestFlight IPA
         id: export
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true }}
@@ -561,6 +588,7 @@ jobs:
     if: inputs.upload_testflight && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && github.repository == 'ramulus-ai/ramulus'
     environment: mobile-store
     runs-on: macos-15
+    env: *ios_toolchain
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7

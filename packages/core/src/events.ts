@@ -73,10 +73,26 @@ export const UserPreferencesPatch = z.object({
 export type UserPreferencesPatch = z.infer<typeof UserPreferencesPatch>;
 
 export const LibraryRevisionItem = z.object({
+  skillFiles: z
+    .object({ available: z.boolean(), count: z.number().int().nonnegative(), digest: z.string() })
+    .optional(),
   revision: z.number().int().positive(),
   resource: LibraryResource,
 });
 export type LibraryRevisionItem = z.infer<typeof LibraryRevisionItem>;
+
+/** Aggregate inventory only. Archives outside current Library history can still belong to a backup. */
+export const LibrarySkillStorage = z.object({
+  revisionReferences: z.number().int().nonnegative(),
+  referencedSnapshots: z.number().int().nonnegative(),
+  storedSnapshots: z.number().int().nonnegative(),
+  storedBytes: z.number().int().nonnegative(),
+  outsideHistorySnapshots: z.number().int().nonnegative(),
+  outsideHistoryBytes: z.number().int().nonnegative(),
+  missingSnapshots: z.number().int().nonnegative().nullable(),
+  complete: z.boolean(),
+});
+export type LibrarySkillStorage = z.infer<typeof LibrarySkillStorage>;
 
 /** Compact pending approval or question preview projected onto Snapshot so Mobile Hub renders 1-tap actions in 0 extra HTTP requests. */
 export const AgentPendingPreview = z.discriminatedUnion("kind", [
@@ -183,8 +199,37 @@ export const SnapshotDeferredSlices = z.object({
 });
 export type SnapshotDeferredSlices = z.infer<typeof SnapshotDeferredSlices>;
 
+/** Optional groups on the deferred route. A Host without selection support sends all groups. */
+export const SNAPSHOT_GROUPS = ["activity", "accounts", "library"] as const;
+export type SnapshotGroup = (typeof SNAPSHOT_GROUPS)[number];
+export const SnapshotDeferredPart = SnapshotDeferredSlices.partial();
+export type SnapshotDeferredPart = z.infer<typeof SnapshotDeferredPart>;
+
+export function hasSnapshotGroup(part: SnapshotDeferredPart, group: SnapshotGroup): boolean {
+  switch (group) {
+    case "activity":
+      return !!(part.reports && part.runs && part.specs && part.notifications);
+    case "accounts":
+      return !!(part.vaultCredentials && part.agentProfiles && part.executorBindings);
+    case "library":
+      return !!part.library;
+  }
+}
+
 /** Full model catalogs for all executors, fetched lazily when pickers or settings views need the complete list. */
 export const ExecutorModelsCatalog = z.object({
+  catalogs: z
+    .record(
+      z.string(),
+      z.object({
+        supported: z.boolean(),
+        readiness: z.string(),
+        fallback: z.string().optional(),
+        verifiedAt: z.number().optional(),
+        expiresAt: z.number().optional(),
+      }),
+    )
+    .optional(),
   executors: z.record(z.string(), z.array(ModelOption)),
   revisions: z.record(z.string(), z.string()).optional(),
 });
@@ -218,6 +263,8 @@ export type Conversation = z.infer<typeof Conversation>;
 export const ToolOutputChunk = z.object({
   itemId: Id,
   offset: z.number().int().nonnegative(),
+  /** Exclusive byte cursor in the original output. Older Hosts omit this field. */
+  nextOffset: z.number().int().nonnegative().optional(),
   text: z.string(),
   totalBytes: z.number().int().nonnegative(),
   hasMore: z.boolean(),
@@ -238,7 +285,12 @@ export const HostEvent = z.discriminatedUnion("type", [
     type: z.literal("host.worktreeDiscovery.updated"),
     settings: HostWorktreeDiscoverySettings,
   }),
-  z.object({ seq: z.number().int(), type: z.literal("executors.updated"), executors: z.array(ExecutorInfo) }),
+  z.object({
+    seq: z.number().int(),
+    type: z.literal("executors.updated"),
+    executors: z.array(ExecutorInfo),
+    quotaObservation: z.literal(true).optional(),
+  }),
   z.object({ seq: z.number().int(), type: z.literal("project.upserted"), project: Project }),
   z.object({ seq: z.number().int(), type: z.literal("project.deleted"), projectId: Id }),
   z.object({ seq: z.number().int(), type: z.literal("workspace.upserted"), workspace: Workspace }),
@@ -321,7 +373,12 @@ export const HostEvent = z.discriminatedUnion("type", [
     handoff: BrowserHandoffState,
   }),
   z.object({ seq: z.number().int(), type: z.literal("vault.updated"), credentials: z.array(HostCredential) }),
-  z.object({ seq: z.number().int(), type: z.literal("profiles.updated"), profiles: z.array(AgentProfile) }),
+  z.object({
+    seq: z.number().int(),
+    type: z.literal("profiles.updated"),
+    profiles: z.array(AgentProfile),
+    quotaObservation: z.literal(true).optional(),
+  }),
   z.object({ seq: z.number().int(), type: z.literal("bindings.updated"), bindings: z.array(ExecutorBinding) }),
   z.object({ seq: z.number().int(), type: z.literal("pools.updated"), pools: z.array(AccountPool) }),
   z.object({ seq: z.number().int(), type: z.literal("turn.usage.updated"), usage: TurnUsage }),
@@ -502,9 +559,11 @@ export type FileEntry = z.infer<typeof FileEntry>;
 export const FileContent = z.object({
   path: z.string(),
   size: z.number(),
-  /** Null when the file is binary or larger than the read limit. */
+  /** Editor text, limited to a prefix for large files. Null for binary files. */
   text: z.string().nullable(),
   truncated: z.boolean(),
+  /** Append only to this response's text for a complete preview. The editor prefix remains read-only. */
+  previewTail: z.string().optional(),
   /** Content/stat fingerprint used for optimistic concurrency on writes. */
   version: z.string(),
 });
@@ -673,6 +732,8 @@ export const TerminalInfo = z.object({
   exitCode: z.number().int().nullable(),
   cols: z.number().int().positive().optional(),
   rows: z.number().int().positive().optional(),
+  /** PTY restart count. A replay cursor is valid only within the same terminal generation. */
+  generation: z.number().int().nonnegative().optional(),
   cursor: z.number().int().nonnegative().optional(),
   activity: TerminalActivity.nullable().optional(),
   createdAt: z.number().int().optional(),
@@ -691,6 +752,8 @@ export const TerminalBuffer = z.object({
 export type TerminalBuffer = z.infer<typeof TerminalBuffer>;
 
 export const TerminalStreamTicket = z.object({
+  /** Every replay frame carries an exact cursor into the raw PTY stream. */
+  rawReplayCursors: z.boolean().optional(),
   ticket: z.string(),
   expiresAt: z.number(),
   wsPath: z.string(),
@@ -716,6 +779,12 @@ export const Routes = {
   suites: "/api/suites",
   suite: (name: string) => `/api/suites/${encodeURIComponent(name)}`,
   suitePreview: (name: string) => `/api/suites/${encodeURIComponent(name)}/preview`,
+  launchResolution: "/api/agents/launch-resolution",
+  libraryConsumers: (entryId: string) => `/api/library/consumers/${encodeURIComponent(entryId)}`,
+  librarySkillStorage: "/api/library/skill-storage",
+  libraryResolution: "/api/library/resolution",
+  agentIdentity: (id: string) => `/api/agents/${encodeURIComponent(id)}/identity`,
+  agentConfig: (id: string) => `/api/agents/${encodeURIComponent(id)}/config`,
   libraryEffective: "/api/library/effective",
   libraryRoutingRecommend: "/api/library/routing/recommend",
   libraryRevisions: (entryId: string) => `/api/library/entries/${encodeURIComponent(entryId)}/revisions`,
@@ -725,6 +794,8 @@ export const Routes = {
   hostWorktreeDiscovery: "/api/host/worktree-discovery",
   libraryNativeStatus: "/api/library/native-sync/status",
   libraryNativeSyncRun: "/api/library/native-sync/run",
+  librarySkillRevisionExport: "/api/library/skills/export-revision",
+  libraryProjectSkillComparison: "/api/library/native-sync/project-comparison",
   libraryNativeSyncResolve: "/api/library/native-sync/resolve",
   libraryNativeSyncRestore: "/api/library/native-sync/restore",
   libraryNativeSyncTakeEdits: "/api/library/native-sync/take-edits",
@@ -735,6 +806,7 @@ export const Routes = {
   libraryNativeRemoveFound: "/api/library/native-inventory/remove",
   libraryMcpHealth: "/api/library/mcp/health",
   libraryProjectMcpPreview: "/api/library/mcp/project-preview",
+  libraryCommandDiscovery: "/api/library/commands/discover",
   libraryInstructionSetPreview: "/api/library/instruction-sets/preview",
   libraryMcpCheck: "/api/library/mcp/check",
   libraryMcpMarket: "/api/library/mcp/market",
@@ -748,6 +820,9 @@ export const Routes = {
   libraryMcpRouterStatus: "/api/library/mcp/router",
   libraryMcpRouterConnect: "/api/library/mcp/router/connect",
   libraryMcpPreinstall: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/preinstall`,
+  libraryMcpOAuthStatus: (entryId: string, flowId: string) =>
+    `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/status/${encodeURIComponent(flowId)}`,
+  libraryMcpOAuthCancel: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/cancel`,
   libraryMcpOAuthStart: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/start`,
   libraryMcpOAuthAccounts: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/accounts`,
   libraryMcpOAuthUseAccount: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/use`,
@@ -761,6 +836,7 @@ export const Routes = {
   librarySkillsRemoveGone: "/api/library/skills/remove-gone",
   librarySkillFiles: (entryId: string) => `/api/library/skills/${encodeURIComponent(entryId)}/files`,
   librarySkillFile: (entryId: string) => `/api/library/skills/${encodeURIComponent(entryId)}/file`,
+  librarySkillFileChange: (entryId: string) => `/api/library/skills/${encodeURIComponent(entryId)}/file/review`,
   libraryProjects: "/api/library/projects",
   libraryProjectSync: (workspaceId: string) => `/api/library/projects/${encodeURIComponent(workspaceId)}/sync`,
   libraryProjectExport: (workspaceId: string) => `/api/library/projects/${encodeURIComponent(workspaceId)}/export`,
@@ -768,6 +844,7 @@ export const Routes = {
   libraryProjectImportOwn: (workspaceId: string) =>
     `/api/library/projects/${encodeURIComponent(workspaceId)}/import-own`,
   libraryPlugins: "/api/library/plugins",
+  libraryPluginChange: "/api/library/plugins/change",
   libraryPluginsMarket: "/api/library/plugins/market",
   libraryPluginsProbe: "/api/library/plugins/probe",
   libraryPluginsInstall: "/api/library/plugins/install",
@@ -782,6 +859,7 @@ export const Routes = {
   libraryHookTest: (entryId: string) => `/api/library/hooks/${encodeURIComponent(entryId)}/test`,
   libraryAgentFilesWriteBlock: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/agent-files/write-block`,
+  libraryGlobalFileChange: (executor: string) => `/api/library/global-files/${encodeURIComponent(executor)}/review`,
   libraryGlobalFiles: "/api/library/global-files",
   libraryGlobalFile: (executor: string) => `/api/library/global-files/${encodeURIComponent(executor)}`,
   libraryGlobalFileWriteBlock: (executor: string) =>

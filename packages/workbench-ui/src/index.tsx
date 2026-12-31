@@ -2,6 +2,7 @@
 export { completePairing, pairCodeFromLocation } from "./connection-helpers.ts";
 export {
   type AppCodeSignatureKind,
+  type AppMenuItemDescriptor,
   type BrowserActivity,
   type BrowserActivityAction,
   type BrowserAppearanceOverride,
@@ -30,7 +31,9 @@ export {
   type DesktopMenuAction,
   type DesktopNotificationClickPayload,
   type DesktopOpenFilePayload,
+  type DesktopQuickEntryCatalog,
   type DesktopQuickEntryPayload,
+  type DesktopQuickEntryRequest,
   type DesktopScreenCaptureResult,
   type DesktopShellPreferences,
   type DesktopTrayAction,
@@ -53,6 +56,7 @@ export {
   type MobileUpdateChannel,
   type MobileUpdateStatus,
   type MobileUpdates,
+  type OpenHtmlFileInput,
   type PlatformKind,
   type ResolvedWindowAppearance,
   type SaveClientFileInput,

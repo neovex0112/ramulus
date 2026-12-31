@@ -12,6 +12,7 @@ import {
   type AgentEvent,
   type AgentSession,
   type AuthMethodDescriptor,
+  ClaudeSubscriptionWindow,
   canonicalizeEffort,
   type ExecutorAuthInfo,
   extractRetryAfterSec,
@@ -26,6 +27,7 @@ import {
   type PermissionOption,
   type PlanEntry,
   type QuestionSpec,
+  type RateLimitNotice,
   type Readiness,
   type RequestAnswer,
   type ResolvedAttachment,
@@ -47,6 +49,7 @@ import {
 } from "./internal/approval.ts";
 import { composeTurnText, readImageBase64 } from "./internal/attachments.ts";
 import { ClaudeShells } from "./internal/claude-shells.ts";
+import { ClaudeSubscriptionObservation, claudeWeeklyReset } from "./internal/claude-subscription.ts";
 import { ClaudeTaskPlan } from "./internal/claude-tasks.ts";
 import { buildElicitationContent, type ElicitationFieldMeta, parseElicitationForm } from "./internal/elicitation.ts";
 import { AgentError, buildAgentError, errorMessage, transportLost } from "./internal/errors.ts";
@@ -57,7 +60,14 @@ import { clampCanonicalEffort, matchModelOption, nativeFastSupport } from "./int
 import { readClaudeSettingsEnv } from "./internal/native-gateways.ts";
 import { normalizeWorkspacePath } from "./internal/paths.ts";
 import { type ProbeLoginReport, probeCli } from "./internal/probe.ts";
-import { AgentProcess, resolveAgentLaunch, resolveSafeTempDir, runCommand, withTimeout } from "./internal/process.ts";
+import {
+  AgentProcess,
+  captureInstallationDirs,
+  resolveAgentLaunch,
+  resolveSafeTempDir,
+  runCommand,
+  withTimeout,
+} from "./internal/process.ts";
 import { SessionCore } from "./internal/session.ts";
 import { sessionEnv } from "./internal/session-env.ts";
 import { cleanupClaudeCommandStubs, isBuiltinSystemSkill } from "./internal/skill-router.ts";
@@ -342,6 +352,16 @@ export function claudeWireEffort(
   }
 }
 
+function claudeModelEffort(effort: string | null, model: ModelOption | null): string | null {
+  if (model?.effortsKnown && model.efforts.length === 0) return null;
+  return claudeWireEffort(effort, model?.efforts);
+}
+
+function claudeSelectionEffort(selection: ModelSelection, model: ModelOption | null): string | null {
+  const native = selection.model === null ? model?.nativeDefaultEffort : null;
+  return claudeModelEffort(selection.effort ?? native ?? null, model);
+}
+
 function isUnsupportedClaudeControlError(message: string): boolean {
   const lower = message.toLowerCase();
   if (/\b(model not found|unknown model|invalid model|model .* unavailable|does not exist)\b/.test(lower)) {
@@ -485,8 +505,19 @@ function resolveDefaultLabel(model: JsonObject, entries: readonly JsonObject[]):
   return str(model.displayName) || "default";
 }
 
-export function toClaudeModels(value: unknown): ModelOption[] {
+export function toClaudeModels(
+  value: unknown,
+  settings?: { model: string | null; effortLevel: string | null },
+): ModelOption[] {
   const entries = arr(value).map((entry) => obj(entry));
+  // The synthetic "default" entry can still point at the vendor's model when
+  // the native settings select a gateway model. Only match advertised IDs.
+  const configured = settings?.model;
+  const selected =
+    !configured || entries.some((m) => m.value === configured && m.disabled !== true)
+      ? configured || "default"
+      : entries.find((m) => m.resolvedModel === configured && m.disabled !== true)?.value;
+  const effort = settings?.effortLevel ? canonicalizeEffort(settings.effortLevel) : null;
   return entries
     .map((model): ModelOption | null => {
       const id = str(model.value);
@@ -503,9 +534,10 @@ export function toClaudeModels(value: unknown): ModelOption[] {
         ...(resolved && resolved !== id ? { resolvedModel: resolved } : {}),
         efforts,
         defaultEffort: null,
+        ...(id === selected && effort && efforts.includes(effort) ? { nativeDefaultEffort: effort } : {}),
         ...(efforts.length === 0 ? { effortsKnown: true } : {}),
         ...(supportsFast !== undefined ? { supportsFast } : {}),
-        isDefault: id === "default",
+        isDefault: id === selected,
       };
     })
     .filter((m): m is ModelOption => m !== null);
@@ -544,7 +576,7 @@ async function listModels(
   try {
     if (signal?.aborted) return [];
     const response = await control.request({ subtype: "initialize" }, 15_000);
-    return toClaudeModels(response.models);
+    return toClaudeModels(response.models, await readClaudeSettingsEnv(env));
   } finally {
     signal?.removeEventListener("abort", onAbort);
     await proc.terminate(300);
@@ -713,8 +745,11 @@ async function probeClaudeLogin(
           : isOAuth
             ? "subscription_oauth"
             : "api_key";
+      const accountId = str(status.accountId) || str(status.accountUuid);
       const account: AccountSummary = {
-        id: email || str(status.orgId) || "claude-active",
+        id: accountId || "claude-active",
+        stableIdentity: Boolean(accountId),
+        ...(str(status.orgId) ? { organizationId: str(status.orgId) } : {}),
         provider: apiProvider || "anthropic",
         source: env.CLAUDE_CONFIG_DIR
           ? "isolated_profile"
@@ -885,6 +920,7 @@ function toolLocations(
     (name === "LS" || name === "Grep" || name === "Glob" ? str(input.path) : "");
   if (!raw) return [];
   const norm = normalizeWorkspacePath(raw, cwd);
+  if (!norm.path) return [];
   const line = name === "NotebookEdit" ? num(input.cell_number) : num(input.offset);
   return [
     { path: norm.path, line: line === null ? null : Math.trunc(line), ...(norm.external ? { external: true } : {}) },
@@ -896,6 +932,7 @@ export function claudeDiffs(name: string, input: JsonObject, cwd = "", result?: 
   const raw = name === "NotebookEdit" ? str(input.notebook_path) || str(input.file_path) : str(input.file_path);
   if (!raw) return null;
   const norm = normalizeWorkspacePath(raw, cwd);
+  if (!norm.path) return null;
   const base = { path: norm.path, ...(norm.external ? { external: true } : {}) };
   if (name === "Edit") {
     return [{ ...base, changeKind: "edit", oldText: str(input.old_string), newText: str(input.new_string) }];
@@ -1000,7 +1037,7 @@ class ClaudeSession implements AgentSession {
   readonly #control: ControlChannel;
   readonly #sourceSessionId: string | null;
   readonly #launchedPermissionMode: PermissionMode;
-  readonly #initialFast: boolean | undefined;
+  readonly #initialSelection: ModelSelection;
   #sessionId: string;
   #forkIdentityRejected = false;
   readonly #cwd: string;
@@ -1055,10 +1092,13 @@ class ClaudeSession implements AgentSession {
     statusCode: number | null;
     message: string | null;
   } | null = null;
+  #subscriptionCandidate = false;
+  #subscriptionObservation: ClaudeSubscriptionObservation | null = null;
   #lastRateLimitResetSec: number | null = null;
   #lastRateLimitNoticeKey: string | null = null;
   #lastAuthError: string | null = null;
   #catalogModels: ModelOption[] = [];
+  readonly #nativeSettings: ReturnType<typeof readClaudeSettingsEnv>;
 
   constructor(
     binary: string,
@@ -1069,8 +1109,10 @@ class ClaudeSession implements AgentSession {
     forkOpts?: ClaudeForkOptions,
   ) {
     this.#sourceSessionId = forkOpts?.sourceSessionId ?? null;
+    this.#nativeSettings = readClaudeSettingsEnv(env);
+    this.#subscriptionCandidate = Boolean(env.CLAUDE_CONFIG_DIR?.trim());
     this.#launchedPermissionMode = options.permissionMode;
-    this.#initialFast = options.fast;
+    this.#initialSelection = { model: options.model, effort: options.effort, fast: options.fast };
     this.#sessionId = forkOpts ? (forkOpts.targetSessionId ?? randomUUID()) : (resumeId ?? randomUUID());
     this.#cwd = options.cwd;
     const sessionArg = forkOpts
@@ -1104,11 +1146,26 @@ class ClaudeSession implements AgentSession {
       }
       // Startup barrier: a resume of an unknown session fails here instead of on first send.
       const initResponse = await this.#control.request({ subtype: "initialize" }, 30_000);
-      this.#catalogModels = toClaudeModels(initResponse.models);
-      if (this.#initialFast === true) {
+      const settings = await this.#nativeSettings;
+      this.#catalogModels = toClaudeModels(initResponse.models, settings);
+      this.#subscriptionCandidate &&= !(
+        settings.baseUrl ||
+        settings.hasCloudAuth ||
+        settings.hasApiKey ||
+        settings.hasAuthToken ||
+        settings.hasApiKeyHelper ||
+        settings.hasAuthHeader ||
+        settings.hasOAuthToken
+      );
+      // The CLI launch flag uses the legacy vocabulary until initialize supplies the actual
+      // model levels. Reconcile e.g. xhigh vs max before the first prompt, including resumes.
+      const { model, effort, fast } = this.#initialSelection;
+      const level = claudeModelEffort(effort, this.#findCatalogModel(model));
+      const correctEffort = level !== null && level !== claudeWireEffort(effort);
+      if (fast === true || correctEffort) {
         await this.#control.request({
           subtype: "apply_flag_settings",
-          settings: { fastMode: true },
+          settings: { ...(fast === true ? { fastMode: true } : {}), ...(correctEffort ? { effortLevel: level } : {}) },
         });
       }
       if (!this.#sourceSessionId) {
@@ -1149,6 +1206,8 @@ class ClaudeSession implements AgentSession {
 
   async send(input: TurnInput): Promise<void> {
     this.#core.beginTurn();
+    this.#subscriptionObservation =
+      this.#subscriptionCandidate && !this.#activeSubagents.size ? new ClaudeSubscriptionObservation() : null;
     this.#interrupting = false;
     this.#lastAssistantUsage = null;
     this.#lastAssistantError = null;
@@ -1348,26 +1407,41 @@ class ClaudeSession implements AgentSession {
 
   #findCatalogModel(model: string | null): ModelOption | null {
     if (this.#catalogModels.length === 0) return null;
-    if (!model) return this.#catalogModels.find((m) => m.id === "default" || m.isDefault) ?? null;
+    if (!model) return this.#catalogModels.find((m) => m.isDefault) ?? null;
     const byId = matchModelOption(model, this.#catalogModels);
     if (byId) return byId;
     const lower = model.trim().toLowerCase();
     return this.#catalogModels.find((m) => m.resolvedModel && m.resolvedModel.toLowerCase() === lower) ?? null;
   }
 
+  async updateSessionEffort(effort: string, current: ModelSelection): Promise<boolean> {
+    if (!this.#core.turnActive || this.#core.closing || this.#interrupting) return false;
+    const level = claudeModelEffort(effort, this.#findCatalogModel(current.model));
+    if (!level) return false;
+    try {
+      await this.#control.request({ subtype: "apply_flag_settings", settings: { effortLevel: level } }, 4_000);
+      return true;
+    } catch (error) {
+      if (isUnsupportedClaudeControlError(errorMessage(error))) return false;
+      throw error;
+    }
+  }
+
   async configureModel(selection: ModelSelection, previous: ModelSelection): Promise<boolean> {
     const resetToDefault = selection.model !== previous.model && selection.model === null;
     const matchedModel = this.#findCatalogModel(selection.model);
     const prevMatchedModel = this.#findCatalogModel(previous.model);
-    const nextEffort =
-      matchedModel?.effortsKnown && matchedModel.efforts.length === 0
-        ? null
-        : claudeWireEffort(selection.effort, matchedModel?.efforts);
-    const prevEffort =
-      prevMatchedModel?.effortsKnown && prevMatchedModel.efforts.length === 0
-        ? null
-        : claudeWireEffort(previous.effort, prevMatchedModel?.efforts);
-    const effortChanged = nextEffort !== prevEffort;
+    // Older CLIs can accept set_model("default") without listing any models.
+    // Reopen if that alias could switch away from an unlisted configured model.
+    if (resetToDefault && !matchedModel) {
+      const configured = (await this.#nativeSettings).model;
+      if (configured && configured !== "default") return false;
+    }
+    // Sending effortLevel: null can leave the previous override in effect.
+    // Replay the advertised native default when clearing an explicit choice.
+    const nextEffort = claudeSelectionEffort(selection, matchedModel);
+    const prevEffort = claudeSelectionEffort(previous, prevMatchedModel);
+    const effortChanged = nextEffort !== prevEffort || (selection.model !== previous.model && nextEffort !== null);
     const fastChanged = Boolean(selection.fast) !== Boolean(previous.fast);
     const wireModel = selection.model !== null ? (matchedModel?.id ?? selection.model) : null;
     const settings: JsonObject = {
@@ -1378,7 +1452,7 @@ class ClaudeSession implements AgentSession {
     if (!resetToDefault && Object.keys(settings).length === 0) return true;
     try {
       if (resetToDefault) {
-        await this.#control.request({ subtype: "set_model", model: "default" });
+        await this.#control.request({ subtype: "set_model", model: matchedModel?.id ?? "default" });
       }
       if (Object.keys(settings).length > 0) {
         await this.#control.request({
@@ -1487,6 +1561,10 @@ class ClaudeSession implements AgentSession {
   #onFrame(frame: JsonObject) {
     if (this.#control.settle(frame)) return;
     const subagentId = str(frame.parent_tool_use_id) || null;
+    const claudeSubscription =
+      this.#core.turnActive && !this.#compacting
+        ? this.#subscriptionObservation?.observe(frame, this.#sessionId, Date.now())
+        : undefined;
     switch (frame.type) {
       case "control_request":
         this.#onControlRequest(str(frame.request_id), obj(frame.request), subagentId);
@@ -1666,24 +1744,34 @@ class ClaudeSession implements AgentSession {
       }
       case "rate_limit_event": {
         const info = obj(frame.rate_limit_info);
-        const resetSec = extractRetryAfterSec(null, info);
-        if (resetSec !== null) this.#lastRateLimitResetSec = resetSec;
+        const rateLimitType = str(info.rateLimitType).trim() || str(info.rate_limit_type).trim();
+        const now = Date.now();
+        const reset = ClaudeSubscriptionWindow.safeParse(rateLimitType).success ? claudeWeeklyReset(info, now) : null;
+        const resetSec = reset === null ? extractRetryAfterSec(null, info) : (reset - now) / 1000;
         const status = str(info.status).trim().toLowerCase();
+        // A forecast must not lend a retry time to an unrelated failure later in this turn.
+        this.#lastRateLimitResetSec = status === "rejected" ? resetSec : null;
         const retryDelay = resetSec !== null ? { retryDelayMs: Math.max(0, Math.trunc(resetSec * 1000)) } : {};
         if (status === "allowed") {
           this.#lastRateLimitNoticeKey = null;
           return;
         }
         if (status === "rejected" || status === "allowed_warning") {
-          const rateLimitType = str(info.rateLimitType).trim() || str(info.rate_limit_type).trim();
-          const noticeKey = `${status}:${rateLimitType}`;
+          const noticeKey = `${status}:${rateLimitType}:${status === "rejected" ? reset : ""}`;
           if (this.#lastRateLimitNoticeKey !== noticeKey) {
             this.#lastRateLimitNoticeKey = noticeKey;
             const windowLabel = formatClaudeRateLimitWindow(rateLimitType);
             const windowPart = windowLabel ? `${windowLabel} ` : "";
             const utilization = num(info.utilization);
-            const pct =
-              utilization !== null && utilization > 0 && utilization <= 1 ? `${Math.round(utilization * 100)}%` : null;
+            const notice: RateLimitNotice = {
+              rateLimitStatus: status,
+              ...(claudeSubscription ? { claudeSubscription } : {}),
+              ...(rateLimitType ? { rateLimitType } : {}),
+              ...(utilization !== null && utilization >= 0 && utilization <= 1
+                ? { usedPercent: utilization * 100 }
+                : {}),
+            };
+            const pct = notice.usedPercent != null ? `${Number(notice.usedPercent.toPrecision(15))}%` : null;
             const resetText = resetSec !== null ? formatResetDuration(resetSec) : null;
             const message =
               status === "rejected"
@@ -1695,7 +1783,8 @@ class ClaudeSession implements AgentSession {
               title: status === "rejected" ? "Rate limit reached" : "Rate limit warning",
               message,
               code: "rate_limited",
-              ...retryDelay,
+              ...notice,
+              ...(status === "rejected" ? retryDelay : {}),
             });
           }
         } else if (resetSec !== null) {
@@ -1704,8 +1793,6 @@ class ClaudeSession implements AgentSession {
             level: "info",
             title: "Claude rate limit",
             message: str(info.message) || "Claude rate limit status updated",
-            code: "rate_limited",
-            ...retryDelay,
           });
         }
         return;
@@ -1859,7 +1946,12 @@ class ClaudeSession implements AgentSession {
       const canAccept = mode === "url" || (mode === "form" && arr(schema.required).length === 0);
       const options: PermissionOption[] = [];
       if (canAccept) {
-        options.push({ id: "accept", label: mode === "url" ? "Completed" : "Allow once", kind: "allow_once" });
+        options.push({
+          id: "accept",
+          label: mode === "url" ? "Completed" : "Allow once",
+          kind: "allow_once",
+          requiresUserInput: true,
+        });
       }
       options.push(
         { id: "decline", label: "Deny", kind: "reject_once" },
@@ -2101,13 +2193,32 @@ class ClaudeSession implements AgentSession {
     }
     if (frame.subtype === "task_updated") return;
 
-    const resolvedId = toolUseId || (taskId ? (this.#taskToSubagent.get(taskId) ?? taskId) : "");
+    const parentTaskId = str(frame.parent_task_id);
+    const parentSubId = parentTaskId ? (this.#taskToSubagent.get(parentTaskId) ?? subagentId) : subagentId;
+    let resolvedId = toolUseId || this.#taskToSubagent.get(taskId);
+    if (!resolvedId && taskId && frame.subtype === "task_started") {
+      // Some Claude versions omit tool_use_id until task_progress. Never
+      // invent a sibling for a pending Agent call or join on a title alone.
+      const prompt = str(frame.prompt).trim();
+      const linked = new Set(this.#taskToSubagent.values());
+      const candidates = [...this.#activeSubagents].filter((id) => {
+        const tool = this.#tools.get(id);
+        return (
+          tool?.isSubagent &&
+          !linked.has(id) &&
+          tool.subagentId === parentSubId &&
+          (!prompt || str(tool.input.prompt).trim() === prompt) &&
+          (!subagentType || !tool.input.subagent_type || tool.input.subagent_type === subagentType)
+        );
+      });
+      if (candidates.length > 1 || (candidates.length && !prompt)) return;
+      resolvedId = candidates[0] ?? taskId;
+    }
     if (!resolvedId) return;
     if (taskId) this.#taskToSubagent.set(taskId, resolvedId);
 
     if (frame.subtype === "task_started") {
-      const parentTaskId = str(frame.parent_task_id);
-      const parentSubId = (parentTaskId ? (this.#taskToSubagent.get(parentTaskId) ?? null) : null) ?? subagentId;
+      if (this.#completedTools.has(resolvedId) && !this.#activeSubagents.has(resolvedId)) return;
       const title = str(frame.description) || subagentType || "Subagent";
       const prompt = str(frame.prompt) || null;
       if (!this.#activeSubagents.has(resolvedId)) {
@@ -2461,20 +2572,23 @@ class ClaudeSession implements AgentSession {
           .find((v) => v !== null && Number.isFinite(v) && Math.trunc(v) > 0) ?? null;
       const contextWindow = rawCw !== null ? Math.trunc(rawCw) : null;
       if (contextWindow !== null) this.#lastContextWindow = contextWindow;
-      const cacheRead = lastUsage?.cacheReadTokens ?? Math.max(0, Math.trunc(num(usage.cache_read_input_tokens) ?? 0));
-      const cacheWrite =
-        lastUsage?.cacheWriteTokens ?? Math.max(0, Math.trunc(num(usage.cache_creation_input_tokens) ?? 0));
-      const inputTokens =
-        lastUsage?.inputTokens ?? Math.max(0, Math.trunc((num(usage.input_tokens) ?? 0) + cacheRead + cacheWrite));
-      const rawResultOutput = num(usage.output_tokens);
-      const outputTokens =
-        rawResultOutput !== null && Number.isFinite(rawResultOutput) && rawResultOutput >= 0
-          ? Math.trunc(rawResultOutput)
-          : (lastUsage?.outputTokens ?? 0);
+      // Result usage covers the whole prompt. The last assistant message only
+      // describes the final request, which determines context occupancy.
+      const count = (raw: unknown, fallback = 0) => {
+        const value = num(raw);
+        return value !== null && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : fallback;
+      };
+      const cacheRead = count(usage.cache_read_input_tokens, lastUsage?.cacheReadTokens);
+      const cacheWrite = count(usage.cache_creation_input_tokens, lastUsage?.cacheWriteTokens);
+      const lastFresh = lastUsage ? lastUsage.inputTokens - lastUsage.cacheReadTokens - lastUsage.cacheWriteTokens : 0;
+      const inputTokens = count(usage.input_tokens, lastFresh) + cacheRead + cacheWrite;
+      const outputTokens = count(usage.output_tokens, lastUsage?.outputTokens);
+      const contextTokens = lastUsage ? lastUsage.inputTokens + lastUsage.outputTokens : 0;
       const costUsd = num(frame.total_cost_usd);
-      if (inputTokens > 0) this.#lastContextTokens = inputTokens;
+      if (inputTokens > 0) this.#lastContextTokens = contextTokens || inputTokens + outputTokens;
       this.#core.emit({
         type: "usage",
+        ...(contextTokens && contextTokens !== inputTokens + outputTokens ? { scope: "turn", contextTokens } : {}),
         inputTokens,
         outputTokens,
         ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
@@ -2543,6 +2657,10 @@ class ClaudeSession implements AgentSession {
                 : `Claude Code was blocked from running ${rawDenials.length} tool calls: ${formatted}.`,
           });
         }
+      }
+      if (!this.#lastAssistantError && !this.#lastAuthError && this.#core.turnActive && !this.#activeSubagents.size) {
+        const reading = this.#subscriptionObservation?.completed(frame, Date.now());
+        if (reading) this.#core.emit(reading);
       }
       return this.#core.endTurn("completed");
     }
@@ -2901,7 +3019,8 @@ async function resolveClaudeProjectDirs(cwd: string, env: NodeJS.ProcessEnv): Pr
   return dirs;
 }
 
-export function createClaudeAdapter(options: AdapterOptions): AgentAdapter {
+export function createClaudeAdapter(base: AdapterOptions): AgentAdapter {
+  const options = captureInstallationDirs(base);
   const cleanupDisabledCommandStubs = (library: StartOptions["library"]) => {
     if (!library) return Promise.resolve();
     const hasRoutedUserSkills = Boolean(

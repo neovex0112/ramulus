@@ -8,7 +8,7 @@ import { HoverCardShell, useHoverCard } from "../ui/HoverCard.tsx";
 import { modelDisplayName, modelEffortBadge } from "./ModelPicker.tsx";
 import { textExcerpt } from "./model/entries.ts";
 
-interface SidebarPreview {
+export interface SidebarPreview {
   icon: ReactNode;
   summary: ReactNode;
   detail?: ReactNode;
@@ -16,21 +16,21 @@ interface SidebarPreview {
 }
 
 /** Build the summary only for the open row. Keep prefetch, drag and touch on the original tree item. */
-export function SidebarPreviewRow({ preview, ...row }: TreeRowProps & { node: string; preview: () => SidebarPreview }) {
+export function useSidebarPreview(node: string, title: string, preview: () => SidebarPreview) {
   const { triggerProps } = useHoverCard({
-    key: `sidebar:${row.node}`,
+    key: `sidebar:${node}`,
     side: "right",
     size: "compact",
     group: "navigation",
     cls: "sb-preview",
-    ariaLabel: row.title,
+    ariaLabel: title,
     render: (ctx) => {
       const { icon, summary, detail, action } = preview();
       return (
         <HoverCardShell
           ctx={ctx}
           icon={icon}
-          title={row.title}
+          title={title}
           subtitle={summary}
           actions={
             action ? (
@@ -54,6 +54,11 @@ export function SidebarPreviewRow({ preview, ...row }: TreeRowProps & { node: st
       );
     },
   });
+  return triggerProps;
+}
+
+export function SidebarPreviewRow({ preview, ...row }: TreeRowProps & { node: string; preview: () => SidebarPreview }) {
+  const triggerProps = useSidebarPreview(row.node, row.title, preview);
   return (
     <TreeRow
       {...row}
@@ -87,14 +92,25 @@ export function PreviewStat({ icon, count, label }: { icon: IconName; count: num
 export function AgentModel({ agent }: { agent: Agent }) {
   const t = useT();
   const host = useHostStore();
+  const observed = useHostTree((s) => {
+    const conv = s.conversations[agent.id];
+    const turn = conv?.hasNewer ? undefined : conv?.turns.at(-1);
+    if (
+      turn?.executor !== agent.executor ||
+      ((agent.state === "running" || agent.state === "waiting") && turn.status !== "running")
+    )
+      return undefined;
+    return turn.runtimeModel;
+  });
   const option = useHostTree((s) =>
     (host.executorsForWorkspace?.(agent.workspaceId) ?? s.executors)
       .find((e) => e.id === agent.executor)
-      ?.readiness.models.find((m) => m.id === agent.model),
+      ?.readiness.models.find((m) => m.id === (observed?.model ?? agent.model)),
   );
   const name = modelDisplayName(option, agent.model, "");
-  const label = name === agent.model ? unscopeIdentifier(name).split("/").pop() : name;
-  const { badge } = modelEffortBadge(t, option, agent.effort);
+  const label =
+    observed?.model ?? (name ? t("model.nextTurn", { name: unscopeIdentifier(name) }) : t("model.defaultBadge"));
+  const { badge } = modelEffortBadge(t, option, observed ? observed.effort : agent.effort);
   if (!label && !badge) return null;
   return (
     <div className="sb-preview-model">

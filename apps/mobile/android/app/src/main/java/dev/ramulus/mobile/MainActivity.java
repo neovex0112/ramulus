@@ -26,10 +26,18 @@ public class MainActivity extends BridgeActivity {
     }
     // Register after setPlugins() so RamulusNativeChrome is never overwritten when FCM is absent.
     registerPlugin(RamulusNativeChromePlugin.class);
+    registerPlugin(RamulusLocalNetworkPlugin.class);
+    ApkUpdates.register(this);
+    FrontendPatches frontend = FrontendPatches.forInstallation(this);
+    if (frontend != null) {
+      registerPlugin(RamulusFrontendPlugin.class);
+      frontend.prepare(bridgeBuilder);
+    }
     super.load();
 
     if (bridge != null && bridge.getWebView() != null) {
       RamulusNativeChromePlugin.configureWebView(bridge.getWebView());
+      if (frontend != null) frontend.watch(this, bridge);
     }
   }
 }
