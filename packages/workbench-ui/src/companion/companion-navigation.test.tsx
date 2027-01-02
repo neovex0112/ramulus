@@ -7,7 +7,11 @@ import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { companionDestination } from "../destinations/companion.tsx";
 import { prefetchCompanionTab } from "../destinations/companion-preload.ts";
-import { CompanionTabRender, CompanionTopActions } from "../destinations/companion-views.tsx";
+import {
+  CompanionTabRender,
+  CompanionTopActions,
+  preloadCompanionTabSurface,
+} from "../destinations/companion-views.tsx";
 import { pluginsDestination } from "../destinations/plugins.tsx";
 import { createFixtureClient } from "../fixtures/index.ts";
 import { HostProvider } from "../host.tsx";
@@ -530,6 +534,8 @@ it("prepares text rows without activating the hidden Talk and reuses them when o
   const { ui, host, client, companion, mount } = await setup("mobile");
   mockTranscriptSize();
   const key = companionTalkKey(owner);
+  // The phone inbox starts the Talk import before preparing the message rows.
+  await preloadCompanionTabSurface(key);
   ui.getState().set(() => ({
     mobileTab: "companion",
     mobileView: "hub",
@@ -569,6 +575,7 @@ it("prepares text rows without activating the hidden Talk and reuses them when o
   await act(async () => {
     await prepareCompanionInbox(host, toCompanionRef(companion), () => true);
   });
+  expect(messages.mock.calls[0]?.[1]?.prefetch).toBe(true);
   const row = () => view.container.querySelector('[data-companion-msg-id="prepared"]');
   await waitFor(() => expect(row()).toBeTruthy());
   const cached = row();

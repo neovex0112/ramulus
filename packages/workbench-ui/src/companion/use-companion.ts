@@ -86,7 +86,11 @@ import {
 } from "../workbench/voice-player.ts";
 import type { CompanionPoseState } from "./CompanionAvatar.tsx";
 import { confirmCompanionChange, rememberInterruptedRequest, showCompanionResumed } from "./companion-lifecycle.tsx";
-import { COMPANION_MESSAGES_TTL_MS, hasFreshCompanionMessagePrefetch } from "./companion-message-prefetch.ts";
+import {
+  COMPANION_MESSAGES_TTL_MS,
+  hasFreshCompanionMessagePrefetch,
+  prefetchCompanionTalk,
+} from "./companion-message-prefetch.ts";
 import { companionTurnKey, openCompanionViewTab } from "./keys.ts";
 
 /** Tabs of the Companion right sidebar (stored in the shell's `rtab.companion`). */
@@ -632,7 +636,7 @@ export async function prepareCompanionInbox(
     loadCompanionSavedScrollAnchor(companionId)?.atBottom === false
   )
     return;
-  await openCompanionMessages(host, companionId, null);
+  await prefetchCompanionTalk(host, companionId, "hover");
 }
 
 /** Navigation and the mounted reader share the same freshness check and SDK read. */
@@ -2517,7 +2521,11 @@ export function useCompanionArtifactUrl(
 }
 
 /** Voice STT/TTS helpers honoring `HostCompanionDefaults.voice`, `CompanionInstanceConfig.voiceOverride`, and quiet hours. */
-export function useCompanionVoice(config?: CompanionInstanceConfig | null, defaults?: HostCompanionDefaults | null) {
+export function useCompanionVoice(
+  config?: CompanionInstanceConfig | null,
+  defaults?: HostCompanionDefaults | null,
+  prewarm = true,
+) {
   const hostStore = useHostStore();
   const api = useShell();
   const t = useT();
@@ -2532,9 +2540,9 @@ export function useCompanionVoice(config?: CompanionInstanceConfig | null, defau
     if (entry.current) stopSpeechIfActive(entry.current);
   }, []);
   useEffect(() => {
-    void primeVoiceConfig(hostStore.client);
-    return stopSpeaking;
-  }, [hostStore, stopSpeaking]);
+    if (prewarm) void primeVoiceConfig(hostStore.client);
+  }, [hostStore, prewarm]);
+  useEffect(() => stopSpeaking, [stopSpeaking]);
 
   const inQuietHours = useMemo(() => {
     if (config?.quietHoursOverride === "off") return false;
@@ -2588,6 +2596,7 @@ export function useCompanionVoice(config?: CompanionInstanceConfig | null, defau
 
   return useMemo(
     () => ({
+      prewarm,
       sttEnabled,
       ttsEnabled,
       autoReadReplies,
@@ -2600,6 +2609,7 @@ export function useCompanionVoice(config?: CompanionInstanceConfig | null, defau
       stopSpeaking,
     }),
     [
+      prewarm,
       sttEnabled,
       ttsEnabled,
       autoReadReplies,
